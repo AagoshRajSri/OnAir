@@ -12,7 +12,8 @@ import type {
   AIStreamChunkPayload,
   AIStreamDonePayload,
   AIStreamErrorPayload,
-  ResizeEdge
+  ResizeEdge,
+  ContextEditAction
 } from '../shared/types'
 import { IPC } from '../shared/types'
 
@@ -81,6 +82,14 @@ contextBridge.exposeInMainWorld('api', {
 
   windowSetIgnoreMouse: (ignore: boolean): void => {
     ipcRenderer.send(IPC.windowSetIgnoreMouse, ignore)
+  },
+
+  contextEditAction: (action: ContextEditAction): void => {
+    ipcRenderer.send(IPC.contextEditAction, action)
+  },
+
+  appQuit: (): void => {
+    ipcRenderer.send(IPC.appQuit)
   },
 
   bridgeStatusGet: (): Promise<BridgeStatus> =>
@@ -168,6 +177,12 @@ contextBridge.exposeInMainWorld('api', {
     const handler = (_event: Electron.IpcRendererEvent, maximized: boolean): void => cb(maximized)
     ipcRenderer.on(IPC.windowMaximizeChanged, handler)
     return () => ipcRenderer.off(IPC.windowMaximizeChanged, handler)
+  },
+
+  onGhostModeChanged: (cb: (ghost: boolean) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, ghost: boolean): void => cb(ghost)
+    ipcRenderer.on(IPC.windowGhostChanged, handler)
+    return () => ipcRenderer.off(IPC.windowGhostChanged, handler)
   },
 
   // ── Utility ──────────────────────────────────────────────────

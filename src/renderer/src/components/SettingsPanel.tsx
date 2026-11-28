@@ -9,6 +9,7 @@ import {
   type AIProviderId
 } from '../../../shared/types'
 import { THEME_PRESETS } from '../lib/themes'
+import { ColorRow, CustomSelect } from './InDomControls'
 
 /* ─── Constants ───────────────────────────────────────────────────────────── */
 const CLOUD_PROVIDERS: AIProviderId[] = ['openai', 'anthropic', 'gemini', 'groq']
@@ -48,6 +49,13 @@ const FONT_WEIGHT_OPTIONS = [
 
 const SHORTCUT_LABELS: Record<ShortcutId, string> = {
   toggleWindow: 'Show / Hide window',
+  toggleGhost: 'Ghost Mode (click-through)',
+  cycleSizePreset: 'Cycle window preset',
+  snapDefault: 'Snap to default location',
+  resizeWider: 'Widen window (+40px)',
+  resizeNarrower: 'Narrow window (−40px)',
+  resizeTaller: 'Taller window (+30px)',
+  resizeShorter: 'Shorter window (−30px)',
   importClipboard: 'Import clipboard',
   fontUp: 'Font size +2',
   fontDown: 'Font size −2',
@@ -169,52 +177,6 @@ function SliderRow({
         step={step}
         value={value}
         onChange={(e) => onChange(Number(e.target.value))}
-      />
-    </div>
-  )
-}
-
-function ColorRow({
-  label,
-  value,
-  onChange
-}: {
-  label: string
-  value: string
-  onChange: (v: string) => void
-}): ReactElement {
-  const [draft, setDraft] = useState(value)
-  useEffect(() => {
-    setDraft(value)
-  }, [value])
-
-  return (
-    <div className="sp-color-row">
-      <span className="sp-label">{label}</span>
-      <div className="sp-color-preview" style={{ background: value }}>
-        <input
-          type="color"
-          value={value}
-          onChange={(e) => {
-            setDraft(e.target.value)
-            onChange(e.target.value)
-          }}
-        />
-      </div>
-      <input
-        type="text"
-        className="sp-input"
-        value={draft}
-        maxLength={7}
-        style={{ width: 76, fontFamily: 'var(--ui-font-mono)', fontSize: 10 }}
-        onChange={(e) => {
-          const v = e.target.value
-          if (/^#[0-9a-fA-F]{0,6}$/.test(v)) {
-            setDraft(v)
-            if (/^#[0-9a-fA-F]{6}$/.test(v)) onChange(v)
-          }
-        }}
-        onBlur={() => setDraft(value)}
       />
     </div>
   )
@@ -399,7 +361,7 @@ export default function SettingsPanel({
             type="button"
             className={`sp-theme-swatch${settings.theme === t.id ? ' active' : ''}`}
             onClick={() => handleThemeSelect(t)}
-            title={t.label}
+            aria-label={t.label}
           >
             <div className="sp-swatch-circle">
               <div className="sp-swatch-half left" style={{ background: t.bg }} />
@@ -412,7 +374,7 @@ export default function SettingsPanel({
           type="button"
           className={`sp-theme-swatch${settings.theme === 'custom' ? ' active' : ''}`}
           onClick={() => onChange({ theme: 'custom' })}
-          title="Custom"
+          aria-label="Custom theme"
         >
           <div className="sp-swatch-circle" style={{ background: 'conic-gradient(red, yellow, lime, cyan, blue, magenta, red)' }} />
           <span className="sp-swatch-label">Custom</span>
@@ -430,14 +392,15 @@ export default function SettingsPanel({
       <p className="sp-section-title">Typography</p>
 
       <Row label="Font">
-        <select
-          className="sp-select"
+        <CustomSelect
+          ariaLabel="Font"
           value={isCustomFont ? 'custom' : settings.fontFamily}
-          onChange={(e) => onChange({ fontFamily: e.target.value === 'custom' ? '' : e.target.value })}
-        >
-          {FONT_OPTIONS.map((f) => <option key={f} value={f}>{f}</option>)}
-          <option value="custom">Custom font…</option>
-        </select>
+          options={[
+            ...FONT_OPTIONS.map((f) => ({ value: f, label: f })),
+            { value: 'custom', label: 'Custom font…' }
+          ]}
+          onChange={(val) => onChange({ fontFamily: val === 'custom' ? '' : val })}
+        />
       </Row>
 
       {isCustomFont && (
@@ -445,6 +408,8 @@ export default function SettingsPanel({
           <input
             type="text"
             className="sp-input"
+            autoComplete="off"
+            spellCheck={false}
             value={settings.fontFamily}
             onChange={(e) => onChange({ fontFamily: e.target.value })}
             placeholder="Installed font name"
@@ -454,28 +419,26 @@ export default function SettingsPanel({
       )}
 
       <Row label="Weight">
-        <select
-          className="sp-select"
-          value={settings.fontWeight}
-          onChange={(e) => onChange({ fontWeight: Number(e.target.value) })}
-        >
-          {FONT_WEIGHT_OPTIONS.map((o) => (
-            <option key={o.value} value={o.value}>{o.label}</option>
-          ))}
-        </select>
+        <CustomSelect
+          ariaLabel="Weight"
+          value={String(settings.fontWeight)}
+          options={FONT_WEIGHT_OPTIONS.map((o) => ({ value: String(o.value), label: o.label }))}
+          onChange={(val) => onChange({ fontWeight: Number(val) })}
+        />
       </Row>
 
       <Row label="Alignment">
-        <select
-          className="sp-select"
+        <CustomSelect
+          ariaLabel="Alignment"
           value={settings.textAlign}
-          onChange={(e) => onChange({ textAlign: e.target.value as Settings['textAlign'] })}
-        >
-          <option value="left">Left</option>
-          <option value="center">Center</option>
-          <option value="right">Right</option>
-          <option value="justify">Justify</option>
-        </select>
+          options={[
+            { value: 'left', label: 'Left' },
+            { value: 'center', label: 'Center' },
+            { value: 'right', label: 'Right' },
+            { value: 'justify', label: 'Justify' }
+          ]}
+          onChange={(val) => onChange({ textAlign: val as Settings['textAlign'] })}
+        />
       </Row>
 
       <SliderRow label="Font size" value={settings.fontSize} min={8} max={200} step={1}
@@ -510,27 +473,25 @@ export default function SettingsPanel({
         <Toggle checked={settings.responsiveScale} onChange={(v) => onChange({ responsiveScale: v })} />
       </Row>
       <Row label="Column width" hint="Constrains reading width on wide screens. 0 = full width.">
-        <select
-          className="sp-select"
+        <CustomSelect
+          ariaLabel="Column width"
           value={
             [0, 480, 640, 800, 1024].includes(settings.maxContentWidth)
               ? String(settings.maxContentWidth)
               : 'custom'
           }
-          onChange={(e) => {
-            const v = e.target.value
-            onChange({ maxContentWidth: v === 'custom' ? 720 : Number(v) })
-          }}
-        >
-          <option value="0">Full width</option>
-          <option value="480">Narrow (480px)</option>
-          <option value="640">Medium (640px)</option>
-          <option value="800">Wide (800px)</option>
-          <option value="1024">Stage (1024px)</option>
-          {![0, 480, 640, 800, 1024].includes(settings.maxContentWidth) && (
-            <option value="custom">Custom ({settings.maxContentWidth}px)</option>
-          )}
-        </select>
+          options={[
+            { value: '0', label: 'Full width' },
+            { value: '480', label: 'Narrow (480px)' },
+            { value: '640', label: 'Medium (640px)' },
+            { value: '800', label: 'Wide (800px)' },
+            { value: '1024', label: 'Stage (1024px)' },
+            ...([0, 480, 640, 800, 1024].includes(settings.maxContentWidth)
+              ? []
+              : [{ value: 'custom', label: `Custom (${settings.maxContentWidth}px)` }])
+          ]}
+          onChange={(v) => onChange({ maxContentWidth: v === 'custom' ? 720 : Number(v) })}
+        />
       </Row>
       {settings.maxContentWidth > 0 && (
         <SliderRow label="Custom width" value={settings.maxContentWidth} min={320} max={1400} step={20}
@@ -556,16 +517,17 @@ export default function SettingsPanel({
         <Toggle checked={settings.showChromeBorder} onChange={(v) => onChange({ showChromeBorder: v })} />
       </Row>
       <Row label="Transition speed">
-        <select
-          className="sp-select"
+        <CustomSelect
+          ariaLabel="Transition speed"
           value={settings.uiTransitionSpeed}
-          onChange={(e) => onChange({ uiTransitionSpeed: e.target.value as Settings['uiTransitionSpeed'] })}
-        >
-          <option value="none">None (instant)</option>
-          <option value="fast">Fast (60ms)</option>
-          <option value="normal">Normal (120ms)</option>
-          <option value="slow">Slow (250ms)</option>
-        </select>
+          options={[
+            { value: 'none', label: 'None (instant)' },
+            { value: 'fast', label: 'Fast (60ms)' },
+            { value: 'normal', label: 'Normal (120ms)' },
+            { value: 'slow', label: 'Slow (250ms)' }
+          ]}
+          onChange={(v) => onChange({ uiTransitionSpeed: v as Settings['uiTransitionSpeed'] })}
+        />
       </Row>
 
       <div className="sp-divider" />
@@ -575,6 +537,8 @@ export default function SettingsPanel({
         style={{ width: '100%' }}
         onClick={() => {
           const {
+            contentProtection: _cp,
+            openAtLogin: _oal,
             bridgePort: _bp,
             bridgeToken: _bt,
             bridgeExtensionId: _be,
@@ -600,15 +564,16 @@ export default function SettingsPanel({
     <>
       <p className="sp-section-title">Reading Mode</p>
       <Row label="Mode">
-        <select
-          className="sp-select"
+        <CustomSelect
+          ariaLabel="Reading mode"
           value={settings.readingMode}
-          onChange={(e) => onChange({ readingMode: e.target.value as Settings['readingMode'] })}
-        >
-          <option value="flow">Flow (continuous)</option>
-          <option value="rsvp">RSVP (speed reader)</option>
-          <option value="bionic">Bionic (prefix bold)</option>
-        </select>
+          options={[
+            { value: 'flow', label: 'Flow (continuous)' },
+            { value: 'rsvp', label: 'RSVP (speed reader)' },
+            { value: 'bionic', label: 'Bionic (prefix bold)' }
+          ]}
+          onChange={(v) => onChange({ readingMode: v as Settings['readingMode'] })}
+        />
       </Row>
       <Row label="Page-by-page view" hint="One sentence per screen. Use ← → to navigate.">
         <Toggle checked={settings.pageMode} onChange={(v) => onChange({ pageMode: v })} />
@@ -678,40 +643,70 @@ export default function SettingsPanel({
 
       <p className="sp-section-title">History</p>
       <Row label="Keep history for" hint="Sessions older than this are pruned. 0 = keep forever.">
-        <select
-          className="sp-select"
-          value={settings.sessionPruneAgeDays}
-          onChange={(e) => onChange({ sessionPruneAgeDays: Number(e.target.value) })}
-        >
-          <option value={0}>Forever</option>
-          <option value={1}>1 day</option>
-          <option value={3}>3 days</option>
-          <option value={7}>7 days</option>
-          <option value={14}>14 days</option>
-          <option value={30}>30 days</option>
-          <option value={90}>90 days</option>
-        </select>
+        <CustomSelect
+          ariaLabel="Keep history for"
+          value={String(settings.sessionPruneAgeDays)}
+          options={[
+            { value: '0', label: 'Forever' },
+            { value: '1', label: '1 day' },
+            { value: '3', label: '3 days' },
+            { value: '7', label: '7 days' },
+            { value: '14', label: '14 days' },
+            { value: '30', label: '30 days' },
+            { value: '90', label: '90 days' }
+          ]}
+          onChange={(v) => onChange({ sessionPruneAgeDays: Number(v) })}
+        />
       </Row>
     </>
   )
 
   const renderWindow = (): ReactElement => (
     <>
+      <p className="sp-section-title">Screen Capture &amp; Privacy</p>
+      <Row
+        label="Hide from screen shares &amp; taskbar"
+        hint={
+          conflicts.includes('toggleWindow')
+            ? `${settings.shortcuts.toggleWindow} is in use by another app — relaunch OnAir icon to recover if hidden. ${settings.shortcuts.toggleGhost} toggles Ghost Mode (click-through).`
+            : `Excludes OnAir from Zoom/Meet/Teams/Discord, OBS, Snipping Tool, taskbar & locks cursor glyph cleanly. Press ${settings.shortcuts.toggleGhost} for Ghost Mode click-through; use Drag & Drop or Ctrl+Alt+V instead of Open file while sharing.`
+        }
+      >
+        <Toggle
+          checked={settings.contentProtection}
+          onChange={(v) => {
+            onChange({ contentProtection: v })
+            window.api.windowApply({ contentProtection: v })
+          }}
+        />
+      </Row>
+
+      <Row
+        label="Start hidden at Windows login"
+        hint="Launches silently in the background (--hidden) on startup so Ctrl+Alt+R opens OnAir immediately (synced in installed builds)."
+      >
+        <Toggle
+          checked={settings.openAtLogin}
+          onChange={(v) => onChange({ openAtLogin: v })}
+        />
+      </Row>
+
       <p className="sp-section-title">Window Behavior</p>
       <SliderRow label="Opacity" value={settings.opacity} min={0.3} max={1.0} step={0.05}
         format={(v) => `${Math.round(v * 100)}%`}
         onChange={(v) => { onChange({ opacity: v }); window.api.windowApply({ opacity: v }) }} />
 
       <Row label="Toolbar visibility">
-        <select
-          className="sp-select"
+        <CustomSelect
+          ariaLabel="Toolbar visibility"
           value={settings.toolbarMode}
-          onChange={(e) => onChange({ toolbarMode: e.target.value as Settings['toolbarMode'] })}
-        >
-          <option value="hover">Show on hover</option>
-          <option value="always">Always visible</option>
-          <option value="minimal">Hidden (right-click menu)</option>
-        </select>
+          options={[
+            { value: 'hover', label: 'Show on hover' },
+            { value: 'always', label: 'Always visible' },
+            { value: 'minimal', label: 'Hidden (right-click menu)' }
+          ]}
+          onChange={(v) => onChange({ toolbarMode: v as Settings['toolbarMode'] })}
+        />
       </Row>
 
       <Row label="Always on top">
@@ -746,7 +741,7 @@ export default function SettingsPanel({
               type="button"
               className="sp-btn accent"
               onClick={() => window.api.windowApply({ captureDefaultBounds: true })}
-              title="Save current window position and size as default"
+              data-tooltip="Save current window position and size as default"
             >
               Use Current
             </button>
@@ -754,7 +749,7 @@ export default function SettingsPanel({
               type="button"
               className="sp-btn"
               onClick={() => window.api.windowApply({ snapTopCenter: true })}
-              title="Snap to top-center (keeps current size unless a custom default is saved)"
+              data-tooltip="Snap to top-center (keeps current size unless a custom default is saved)"
             >
               Snap
             </button>
@@ -763,7 +758,7 @@ export default function SettingsPanel({
                 type="button"
                 className="sp-btn"
                 onClick={() => onChange({ defaultBounds: null })}
-                title="Reset to built-in camera top-center default"
+                data-tooltip="Reset to built-in camera top-center default"
               >
                 Reset
               </button>
@@ -778,6 +773,7 @@ export default function SettingsPanel({
                 <input
                   type="number"
                   className="sp-input"
+                  autoComplete="off"
                   style={{ width: '100%', minWidth: 0, padding: '2px 5px', fontSize: 10.5 }}
                   value={settings.defaultBounds![field]}
                   min={field === 'width' ? 180 : field === 'height' ? 110 : undefined}
@@ -807,7 +803,7 @@ export default function SettingsPanel({
         }} />
       </Row>
 
-      <Row label="Minimize on focus loss" hint="Automatically minimizes when clicking outside an unlocked window.">
+      <Row label="Minimize on focus loss" hint="Automatically minimizes (or hides while share-protected) when clicking outside an unlocked window.">
         <Toggle checked={settings.minimizeOnBlur} onChange={(v) => onChange({ minimizeOnBlur: v })} />
       </Row>
 
@@ -830,17 +826,18 @@ export default function SettingsPanel({
     <>
       <p className="sp-section-title">AI Provider</p>
       <Row label="Provider">
-        <select
-          className="sp-select"
+        <CustomSelect
+          ariaLabel="AI Provider"
           value={settings.aiProvider}
-          onChange={(e) => handleProviderChange(e.target.value as AIProviderId)}
-        >
-          <option value="ollama">Ollama (Local)</option>
-          <option value="openai">OpenAI</option>
-          <option value="anthropic">Anthropic</option>
-          <option value="gemini">Gemini</option>
-          <option value="groq">Groq</option>
-        </select>
+          options={[
+            { value: 'ollama', label: 'Ollama (Local)' },
+            { value: 'openai', label: 'OpenAI' },
+            { value: 'anthropic', label: 'Anthropic' },
+            { value: 'gemini', label: 'Gemini' },
+            { value: 'groq', label: 'Groq' }
+          ]}
+          onChange={(v) => handleProviderChange(v as AIProviderId)}
+        />
       </Row>
 
       <Row label="Model">
@@ -848,7 +845,8 @@ export default function SettingsPanel({
           <input
             type="text"
             className="sp-input"
-            list="sp-ai-models"
+            autoComplete="off"
+            spellCheck={false}
             value={settings.aiModel}
             onChange={(e) => onChange({ aiModel: e.target.value })}
             placeholder={DEFAULT_MODELS_BY_PROVIDER[settings.aiProvider]}
@@ -859,33 +857,26 @@ export default function SettingsPanel({
             className="sp-btn"
             onClick={() => void handleFetchModels(false)}
             disabled={loadingModels}
-            title="Fetch available models from provider"
+            data-tooltip="Fetch available models from provider"
+            aria-label="Fetch available models"
             style={{ padding: '3px 7px' }}
           >
             {loadingModels ? '…' : '↻'}
           </button>
         </div>
       </Row>
-      <datalist id="sp-ai-models">
-        {availableModels.map((m) => (
-          <option key={m} value={m} />
-        ))}
-      </datalist>
       {availableModels.length > 0 && (
         <Row label="Available">
-          <select
-            className="sp-select"
+          <CustomSelect
+            ariaLabel="Available models"
             value={availableModels.includes(settings.aiModel) ? settings.aiModel : ''}
-            onChange={(e) => {
-              if (e.target.value) onChange({ aiModel: e.target.value })
+            placeholder="Select fetched model…"
+            options={availableModels.map((m) => ({ value: m, label: m }))}
+            onChange={(v) => {
+              if (v) onChange({ aiModel: v })
             }}
             style={{ width: 168 }}
-          >
-            <option value="" disabled>Select fetched model…</option>
-            {availableModels.map((m) => (
-              <option key={m} value={m}>{m}</option>
-            ))}
-          </select>
+          />
         </Row>
       )}
 
@@ -894,6 +885,8 @@ export default function SettingsPanel({
           <input
             type="text"
             className="sp-input"
+            autoComplete="off"
+            spellCheck={false}
             value={settings.ollamaUrl}
             onChange={(e) => onChange({ ollamaUrl: e.target.value })}
             placeholder="http://127.0.0.1:11434"
@@ -913,6 +906,8 @@ export default function SettingsPanel({
             <input
               type="password"
               className="sp-input"
+              autoComplete="new-password"
+              spellCheck={false}
               value={apiKeyDraft}
               onChange={(e) => setApiKeyDraft(e.target.value)}
               onKeyDown={(e) => { if (e.key === 'Enter') void handleSaveApiKey() }}
@@ -955,6 +950,7 @@ export default function SettingsPanel({
         <Row label="Port (127.0.0.1)">
           <input
             type="number" className="sp-input" min={1024} max={65535}
+            autoComplete="off"
             value={portDraft}
             onChange={(e) => setPortDraft(e.target.value)}
             onBlur={commitBridgePort}
@@ -966,6 +962,8 @@ export default function SettingsPanel({
         <Row label="Chrome Extension ID">
           <input
             type="text" className="sp-input"
+            autoComplete="off"
+            spellCheck={false}
             value={settings.bridgeExtensionId}
             placeholder="Extension ID"
             onChange={(e) => onChange({ bridgeExtensionId: e.target.value.trim() })}
@@ -985,6 +983,8 @@ export default function SettingsPanel({
         <p className="sp-section-title">Pairing Token</p>
         <input
           type="text" className="sp-input" readOnly
+          autoComplete="off"
+          spellCheck={false}
           value={settings.bridgeToken}
           aria-label="Pairing token"
           onFocus={(e) => e.target.select()}
@@ -1045,7 +1045,6 @@ export default function SettingsPanel({
             type="button"
             className="sp-history-title"
             onClick={() => void handleSessionClick(s.id)}
-            title={`${s.title} · ${new Date(s.updatedAt).toLocaleString()}`}
           >
             {s.title}
           </button>
@@ -1119,8 +1118,9 @@ export default function SettingsPanel({
           </span>
           <button
             type="button"
+            className="sp-close-btn"
+            aria-label="Close settings"
             onClick={onClose}
-            style={{ background: 'none', border: 'none', color: 'var(--ui-text-dim)', cursor: 'pointer', fontSize: 14, lineHeight: 1, padding: '2px 4px' }}
           >
             ✕
           </button>

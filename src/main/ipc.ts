@@ -1,4 +1,4 @@
-import { ipcMain } from 'electron'
+import { app, ipcMain } from 'electron'
 import { IPC } from '../shared/types'
 import type {
   Settings,
@@ -7,7 +7,8 @@ import type {
   MetricsMarkPayload,
   AIProviderId,
   AIStreamStartPayload,
-  ResizeEdge
+  ResizeEdge,
+  ContextEditAction
 } from '../shared/types'
 import {
   loadSettings,
@@ -28,7 +29,8 @@ import {
   startWindowResize,
   moveWindowResize,
   endWindowResize,
-  setWindowIgnoreMouse
+  setWindowIgnoreMouse,
+  syncLoginItemSettings
 } from './window'
 import { importFile, openFileDialog } from './files'
 import { metrics, isMetricsEnabled } from './metrics'
@@ -73,12 +75,15 @@ export function setupIpc(): void {
       })
     }
 
+    if (patch.openAtLogin !== undefined) {
+      syncLoginItemSettings(updated.openAtLogin)
+    }
+
     if (win) {
-      applyWindowSettings(win, {
+      await applyWindowSettings(win, {
         opacity: patch.opacity,
-        alwaysOnTop: patch.alwaysOnTop !== undefined || patch.locked !== undefined
-          ? updated.locked || updated.alwaysOnTop
-          : undefined,
+        contentProtection: patch.contentProtection,
+        alwaysOnTop: patch.alwaysOnTop !== undefined ? updated.alwaysOnTop : undefined,
         locked: patch.locked
       })
     }
@@ -177,6 +182,29 @@ export function setupIpc(): void {
 
   ipcMain.on(IPC.windowSetIgnoreMouse, (_e, ignore: boolean) => {
     setWindowIgnoreMouse(Boolean(ignore))
+  })
+
+  ipcMain.on(IPC.contextEditAction, (_e, action: ContextEditAction) => {
+    const win = getMainWindow()
+    if (!win || win.isDestroyed()) return
+    switch (action) {
+      case 'cut':
+        win.webContents.cut()
+        break
+      case 'copy':
+        win.webContents.copy()
+        break
+      case 'paste':
+        win.webContents.paste()
+        break
+      case 'selectAll':
+        win.webContents.selectAll()
+        break
+    }
+  })
+
+  ipcMain.on(IPC.appQuit, () => {
+    app.quit()
   })
 
   ipcMain.handle(IPC.metricsEnabled, async () => {

@@ -3,11 +3,20 @@ import type { ShortcutId } from '../shared/types'
 import { IPC } from '../shared/types'
 import { loadSettings } from './storage'
 import { importFromClipboard } from './clipboard'
-import { metrics } from './metrics'
-import { getMainWindow } from './window'
+import {
+  applyWindowSettings,
+  getMainWindow,
+  hideReaderWindow,
+  isGhostModeActive,
+  setGhostMode,
+  setGhostShortcutConflictChecker,
+  showReaderWindow
+} from './window'
 
 let registeredKeys: string[] = []
 let currentConflicts: ShortcutId[] = []
+
+setGhostShortcutConflictChecker(() => currentConflicts.includes('toggleGhost'))
 
 export function getShortcutConflicts(): ShortcutId[] {
   return [...currentConflicts]
@@ -24,19 +33,63 @@ export async function registerShortcuts(): Promise<ShortcutId[]> {
     }
   }
 
+  const exitGhostAndFocus = (): void => {
+    const win = getMainWindow()
+    if (win && !win.isDestroyed() && isGhostModeActive()) {
+      setGhostMode(win, false)
+      win.focus()
+    }
+  }
+
   const shortcutMap: Record<ShortcutId, () => void> = {
     toggleWindow: () => {
       const win = getMainWindow()
       if (!win || win.isDestroyed()) return
-      if (win.isMinimized()) {
-        metrics.start('show-window')
-        win.restore()
-        win.show()
-      } else if (win.isVisible()) {
-        win.hide()
+      if (win.isMinimized() || !win.isVisible()) {
+        showReaderWindow(win, { focus: true })
       } else {
-        metrics.start('show-window')
-        win.show()
+        hideReaderWindow(win)
+      }
+    },
+    toggleGhost: () => {
+      const win = getMainWindow()
+      if (!win || win.isDestroyed()) return
+      setGhostMode(win, !isGhostModeActive())
+    },
+    cycleSizePreset: () => {
+      const win = getMainWindow()
+      if (win && !win.isDestroyed()) {
+        void applyWindowSettings(win, { cycleSizePreset: true })
+      }
+    },
+    snapDefault: () => {
+      const win = getMainWindow()
+      if (win && !win.isDestroyed()) {
+        void applyWindowSettings(win, { snapTopCenter: true })
+      }
+    },
+    resizeWider: () => {
+      const win = getMainWindow()
+      if (win && !win.isDestroyed()) {
+        void applyWindowSettings(win, { nudgeSize: { dw: 40, dh: 0 } })
+      }
+    },
+    resizeNarrower: () => {
+      const win = getMainWindow()
+      if (win && !win.isDestroyed()) {
+        void applyWindowSettings(win, { nudgeSize: { dw: -40, dh: 0 } })
+      }
+    },
+    resizeTaller: () => {
+      const win = getMainWindow()
+      if (win && !win.isDestroyed()) {
+        void applyWindowSettings(win, { nudgeSize: { dw: 0, dh: 30 } })
+      }
+    },
+    resizeShorter: () => {
+      const win = getMainWindow()
+      if (win && !win.isDestroyed()) {
+        void applyWindowSettings(win, { nudgeSize: { dw: 0, dh: -30 } })
       }
     },
     importClipboard: () => {
@@ -52,8 +105,14 @@ export async function registerShortcuts(): Promise<ShortcutId[]> {
     toggleScroll: () => sendCommand('toggleScroll'),
     toggleLock: () => sendCommand('toggleLock'),
     back: () => sendCommand('back'),
-    openSettings: () => sendCommand('openSettings'),
-    openPrompt: () => sendCommand('openPrompt'),
+    openSettings: () => {
+      exitGhostAndFocus()
+      sendCommand('openSettings')
+    },
+    openPrompt: () => {
+      exitGhostAndFocus()
+      sendCommand('openPrompt')
+    },
     cycleMode: () => sendCommand('cycleMode')
   }
 

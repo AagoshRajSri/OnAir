@@ -4,6 +4,16 @@ import { computeWordDelayMs, tokenizeRsvp } from '../lib/rsvp'
 import { computeRsvpFontSize } from '../lib/optics'
 import { estimateRemainingSeconds, formatDurationCompact } from '../lib/reflow'
 import { isMetricsTrackingEnabled } from '../lib/autoscroll'
+import {
+  IconChevronLeft,
+  IconChevronRight,
+  IconDoubleChevronLeft,
+  IconDoubleChevronRight,
+  IconMinus,
+  IconPause,
+  IconPlay,
+  IconPlus
+} from './Icons'
 
 interface RsvpViewProps {
   text: string
@@ -314,7 +324,7 @@ export default function RsvpView({
         ref={stageRef}
         className={`rsvp-stage${cursorHideOnPlay && isPlaying ? ' cursor-hide' : ''}`}
         onClick={togglePlay}
-        title="Click or press Space to play/pause"
+        data-tooltip="Click or press Space to play/pause"
       >
         <div className="rsvp-horizon-line" aria-hidden="true" />
         {showReticle && <div className="rsvp-reticle-guide rsvp-reticle-top" aria-hidden="true" />}
@@ -336,55 +346,55 @@ export default function RsvpView({
               type="button"
               className="reader-nav-btn"
               aria-label="Step back 10 words"
-              title="Back 10 words (Shift+Left)"
+              data-tooltip="Back 10 words (Shift+Left)"
               disabled={clampedIdx <= 0}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => stepWords(-10)}
             >
-              «
+              <IconDoubleChevronLeft size={12} />
             </button>
             <button
               type="button"
               className="reader-nav-btn"
               aria-label="Previous word"
-              title="Previous word (Left)"
+              data-tooltip="Previous word (Left)"
               disabled={clampedIdx <= 0}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => stepWords(-1)}
             >
-              ←
+              <IconChevronLeft size={12} />
             </button>
             <button
               type="button"
               className="reader-nav-btn"
               aria-label={isPlaying ? 'Pause RSVP' : 'Play RSVP'}
-              title="Play / Pause (Space)"
+              data-tooltip="Play / Pause (Space)"
               onMouseDown={(e) => e.preventDefault()}
               onClick={togglePlay}
             >
-              {isPlaying ? '⏸' : '▶'}
+              {isPlaying ? <IconPause size={12} /> : <IconPlay size={12} />}
             </button>
             <button
               type="button"
               className="reader-nav-btn"
               aria-label="Next word"
-              title="Next word (Right)"
+              data-tooltip="Next word (Right)"
               disabled={clampedIdx >= tokens.length - 1}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => stepWords(1)}
             >
-              →
+              <IconChevronRight size={12} />
             </button>
             <button
               type="button"
               className="reader-nav-btn"
               aria-label="Step forward 10 words"
-              title="Forward 10 words (Shift+Right)"
+              data-tooltip="Forward 10 words (Shift+Right)"
               disabled={clampedIdx >= tokens.length - 1}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => stepWords(10)}
             >
-              »
+              <IconDoubleChevronRight size={12} />
             </button>
           </div>
 
@@ -393,36 +403,36 @@ export default function RsvpView({
               type="button"
               className="reader-nav-btn"
               aria-label="Decrease WPM"
-              title="Slower -25 WPM (Down)"
+              data-tooltip="Slower -25 WPM (Down)"
               disabled={wpm <= 150}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => adjustWpm(-25)}
             >
-              −
+              <IconMinus size={11} />
             </button>
-            <span className="reader-nav-count" title="Words per minute (Up/Down ±25)">
+            <span className="reader-nav-count" data-tooltip="Words per minute (Up/Down ±25)">
               {wpm} WPM
             </span>
             <button
               type="button"
               className="reader-nav-btn"
               aria-label="Increase WPM"
-              title="Faster +25 WPM (Up)"
+              data-tooltip="Faster +25 WPM (Up)"
               disabled={wpm >= 1000}
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => adjustWpm(25)}
             >
-              +
+              <IconPlus size={11} />
             </button>
             {isWide && (
-              <span className="reader-hud-meta" title="Estimated time remaining at current WPM">
+              <span className="reader-hud-meta" data-tooltip="Estimated time remaining at current WPM">
                 · ~{formatDurationCompact(remainingSec)} left
               </span>
             )}
           </div>
 
           <div className="reader-nav-right">
-            <span className="reader-nav-count" title="Current word / Total words">
+            <span className="reader-nav-count" data-tooltip="Current word / Total words">
               {clampedIdx + 1} / {tokens.length}
             </span>
           </div>

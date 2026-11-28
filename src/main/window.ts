@@ -1,8 +1,6 @@
-import { app, BrowserWindow, screen, Menu, nativeImage, type Rectangle } from 'electron'
+import { app, BrowserWindow, screen, nativeImage, type Rectangle } from 'electron'
 import { join } from 'path'
 import { loadSettings, saveSettings } from './storage'
-import { openFileDialog, importFile } from './files'
-import { importFromClipboard } from './clipboard'
 import { metrics } from './metrics'
 import type { Settings, WindowApplyPayload, ContentIncomingPayload, ResizeEdge } from '../shared/types'
 import { IPC } from '../shared/types'
@@ -23,8 +21,139 @@ let dragState: { cursor: Electron.Point; mainBounds: Rectangle; lastX: number; l
 let resizeState: { edge: ResizeEdge; cursor: Electron.Point; bounds: Rectangle; lastBounds: Rectangle } | null = null
 let suppressAutoHideCount = 0
 let windowLocked = false
+let windowAlwaysOnTop = true
+let windowContentProtected = true
+let windowGhostMode = false
 let manualMinimizeAllowed = false
 let ignoreMouseState = false
+let ghostConflictChecker: () => boolean = () => false
+let presetCycleIndex = -1
+let cleanupScreenListeners: (() => void) | null = null
+
+const CYCLE_PRESETS: Array<'Compact' | 'Wide' | 'Column' | 'Default'> = [
+  'Compact',
+  'Wide',
+  'Column',
+  'Default'
+]
+
+const SIZE_PRESET_DIMS: Record<'Column' | 'Compact' | 'Wide' | 'Stage', { width: number; height: number }> = {
+  Column: { width: 398, height: 678 },
+  Compact: { width: 438, height: 438 },
+  Wide: { width: 938, height: 398 },
+  Stage: { width: 1280, height: 720 }
+}
+
+export function setGhostShortcutConflictChecker(checker: () => boolean): void {
+  ghostConflictChecker = checker
+}
+
+export function syncLoginItemSettings(openAtLogin: boolean): void {
+  if (!app.isPackaged) return
+  try {
+    app.setLoginItemSettings({
+      openAtLogin,
+      path: process.execPath,
+      args: ['--hidden']
+    })
+  } catch {
+    /* ignore restricted OS environments */
+  }
+}
+
+export function isGhostModeActive(): boolean {
+  return windowGhostMode
+}
+
+export function reassertContentProtection(
+  win: BrowserWindow,
+  enabled = windowContentProtected
+): void {
+  if (win.isDestroyed()) return
+  win.setContentProtection(enabled)
+}
+
+export function applyCaptureProtection(
+  win: BrowserWindow,
+  enabled: boolean,
+  syncTaskbar = true
+): void {
+  windowContentProtected = enabled
+  if (win.isDestroyed()) return
+  win.setContentProtection(enabled)
+  if (syncTaskbar) {
+    win.setSkipTaskbar(enabled)
+  }
+}
+
+export function setGhostMode(win: BrowserWindow, enabled: boolean): boolean {
+  if (win.isDestroyed()) return false
+  if (enabled && ghostConflictChecker()) {
+    windowGhostMode = false
+    ignoreMouseState = false
+    win.setIgnoreMouseEvents(false)
+    win.webContents.send(IPC.windowGhostChanged, false)
+    win.webContents.send(
+      IPC.toast,
+      'Ghost Mode shortcut conflicts with another app — reassign it in Keys first.'
+    )
+    return false
+  }
+  windowGhostMode = enabled
+  ignoreMouseState = enabled
+  dragState = null
+  resizeState = null
+  if (enabled) {
+    // Pass-through without { forward: true } so mouse hover cannot trigger toolbar/cursors
+    win.setIgnoreMouseEvents(true)
+  } else {
+    win.setIgnoreMouseEvents(false)
+  }
+  win.webContents.send(IPC.windowGhostChanged, enabled)
+  return true
+}
+
+export function showReaderWindow(
+  win: BrowserWindow,
+  opts: { focus?: boolean; exitGhost?: boolean } = {}
+): void {
+  if (win.isDestroyed()) return
+  const { focus = true, exitGhost = false } = opts
+  metrics.start('show-window')
+  dragState = null
+  resizeState = null
+
+  if (exitGhost && windowGhostMode) {
+    setGhostMode(win, false)
+  }
+
+  if (win.isMinimized()) {
+    win.restore()
+  }
+
+  reassertContentProtection(win, windowContentProtected)
+
+  if (windowLocked || windowAlwaysOnTop) {
+    win.setAlwaysOnTop(true, 'screen-saver')
+  } else {
+    win.setAlwaysOnTop(false)
+  }
+
+  win.show()
+  if (typeof win.moveTop === 'function') {
+    win.moveTop()
+  }
+  if (focus && typeof win.focus === 'function') {
+    win.focus()
+  }
+}
+
+export function hideReaderWindow(win: BrowserWindow): void {
+  if (win.isDestroyed()) return
+  dragState = null
+  resizeState = null
+  win.hide()
+}
 
 export function setSuppressAutoHide(suppress: boolean): void {
   suppressAutoHideCount = suppress
@@ -248,6 +377,7 @@ export function endWindowResize(): void {
 
 export function setWindowIgnoreMouse(ignore: boolean): void {
   if (!mainWin || mainWin.isDestroyed()) return
+  if (windowGhostMode) return
   if (ignore === ignoreMouseState) return
   ignoreMouseState = ignore
   if (ignore) {
@@ -257,7 +387,41 @@ export function setWindowIgnoreMouse(ignore: boolean): void {
   }
 }
 
-export async function createReaderWindow(): Promise<BrowserWindow> {
+function scheduleBoundsPersist(): void {
+  if (boundsTimer) clearTimeout(boundsTimer)
+  boundsTimer = setTimeout(() => {
+    persistCurrentBounds()
+  }, 300)
+}
+
+function applyWorkAreaClampedSize(win: BrowserWindow, width: number, height: number): Rectangle {
+  if (win.isMaximized()) {
+    win.unmaximize()
+  }
+  if (boundsTimer) {
+    clearTimeout(boundsTimer)
+    boundsTimer = null
+  }
+  const cur = win.getNormalBounds()
+  const wa = screen.getDisplayMatching(cur).workArea
+  const nextW = Math.max(MIN_WIN_WIDTH, Math.min(wa.width, Math.round(width)))
+  const nextH = Math.max(MIN_WIN_HEIGHT, Math.min(wa.height, Math.round(height)))
+  const nextX = Math.max(wa.x, Math.min(wa.x + wa.width - nextW, cur.x))
+  const minY = wa.y - CARD_TOP_PAD_OFFSET
+  const nextY = Math.max(minY, Math.min(wa.y + wa.height - nextH, cur.y))
+  const target: Rectangle = { x: nextX, y: nextY, width: nextW, height: nextH }
+  reassertContentProtection(win, windowContentProtected)
+  win.setBounds(target)
+  reassertContentProtection(win, windowContentProtected)
+  return target
+}
+
+export async function createReaderWindow(
+  opts: { startHidden?: boolean } = {}
+): Promise<BrowserWindow> {
+  cleanupScreenListeners?.()
+  cleanupScreenListeners = null
+
   const settings = await loadSettings()
   const bounds = getValidBounds(
     settings.bounds,
@@ -280,6 +444,7 @@ export async function createReaderWindow(): Promise<BrowserWindow> {
     roundedCorners: false,
     backgroundMaterial: 'none',
     autoHideMenuBar: true,
+    skipTaskbar: settings.contentProtection,
     resizable: true,
     movable: true,
     minimizable: !settings.locked,
@@ -297,7 +462,12 @@ export async function createReaderWindow(): Promise<BrowserWindow> {
   win.removeMenu()
   mainWin = win
   windowLocked = settings.locked
+  windowAlwaysOnTop = settings.alwaysOnTop
+  windowContentProtected = settings.contentProtection
+  windowGhostMode = false
+  presetCycleIndex = -1
   ignoreMouseState = false
+  applyCaptureProtection(win, settings.contentProtection, true)
 
   if (settings.locked || settings.alwaysOnTop) {
     win.setAlwaysOnTop(true, 'screen-saver')
@@ -306,49 +476,72 @@ export async function createReaderWindow(): Promise<BrowserWindow> {
   }
 
   win.webContents.on('will-navigate', (e) => e.preventDefault())
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.webContents.on('context-menu', (e) => e.preventDefault())
+  win.webContents.on('devtools-opened', () => {
+    if (!win.isDestroyed()) {
+      win.webContents.send(
+        IPC.toast,
+        'DevTools opened: close or dock DevTools before screen sharing.'
+      )
+    }
+  })
 
   win.webContents.on('did-finish-load', () => {
     if (!win.isDestroyed()) {
       win.webContents.send(IPC.windowMaximizeChanged, win.isMaximized())
+      win.webContents.send(IPC.windowGhostChanged, windowGhostMode)
     }
   })
 
   win.once('ready-to-show', () => {
-    win.show()
+    reassertContentProtection(win, windowContentProtected)
+    if (!opts.startHidden) {
+      showReaderWindow(win, { focus: true })
+    }
   })
 
-  win.on('show', async () => {
+  win.on('show', () => {
     metrics.end('show-window')
-    setWindowIgnoreMouse(false)
-    try {
-      if (win.isDestroyed()) return
-      const s = await loadSettings()
-      win.setMinimizable(!s.locked)
-      if (s.locked || s.alwaysOnTop) {
+    reassertContentProtection(win, windowContentProtected)
+    if (!windowGhostMode) {
+      setWindowIgnoreMouse(false)
+    }
+    if (!win.isDestroyed()) {
+      win.setMinimizable(!windowLocked)
+      if (windowLocked || windowAlwaysOnTop) {
         win.setAlwaysOnTop(true, 'screen-saver')
       }
-    } catch {
-      /* ignore */
     }
   })
 
   win.on('maximize', () => {
     if (!win.isDestroyed()) {
-      setWindowIgnoreMouse(false)
+      reassertContentProtection(win, windowContentProtected)
+      if (!windowGhostMode) {
+        setWindowIgnoreMouse(false)
+      }
       win.webContents.send(IPC.windowMaximizeChanged, true)
     }
   })
 
   win.on('unmaximize', () => {
     if (!win.isDestroyed()) {
+      reassertContentProtection(win, windowContentProtected)
       win.webContents.send(IPC.windowMaximizeChanged, false)
     }
   })
 
   win.on('restore', () => {
     if (!win.isDestroyed()) {
+      applyCaptureProtection(win, windowContentProtected, true)
       win.setMinimizable(!windowLocked)
-      setWindowIgnoreMouse(false)
+      if (windowLocked || windowAlwaysOnTop) {
+        win.setAlwaysOnTop(true, 'screen-saver')
+      }
+      if (!windowGhostMode) {
+        setWindowIgnoreMouse(false)
+      }
     }
   })
 
@@ -360,18 +553,22 @@ export async function createReaderWindow(): Promise<BrowserWindow> {
       if (win.isDestroyed()) return
       const s = await loadSettings()
       if (s.locked || s.alwaysOnTop) {
-          if (win.isVisible() && !win.isAlwaysOnTop()) {
-            win.setAlwaysOnTop(true, 'screen-saver')
-          }
-          return
+        if (win.isVisible() && !win.isAlwaysOnTop()) {
+          win.setAlwaysOnTop(true, 'screen-saver')
         }
-        if (s.minimizeOnBlur && suppressAutoHideCount === 0 && !win.webContents.isDevToolsOpened() && win.isVisible()) {
+        return
+      }
+      if (s.minimizeOnBlur && suppressAutoHideCount === 0 && !win.webContents.isDevToolsOpened() && win.isVisible()) {
+        if (s.contentProtection) {
+          hideReaderWindow(win)
+        } else {
           win.minimize()
         }
-      } catch {
-        /* ignore */
       }
-    })
+    } catch {
+      /* ignore */
+    }
+  })
 
   win.on('minimize', () => {
     if (manualMinimizeAllowed) {
@@ -381,6 +578,7 @@ export async function createReaderWindow(): Promise<BrowserWindow> {
     if (!windowLocked) return
     setTimeout(() => {
       if (win.isDestroyed() || !windowLocked) return
+      reassertContentProtection(win, windowContentProtected)
       if (win.isMinimized()) {
         win.restore()
       }
@@ -388,111 +586,41 @@ export async function createReaderWindow(): Promise<BrowserWindow> {
     }, 50)
   })
 
+  const handleDisplayReassert = (): void => {
+    if (!win.isDestroyed()) {
+      reassertContentProtection(win, windowContentProtected)
+    }
+  }
+  if (typeof screen.on === 'function') {
+    screen.on('display-added', handleDisplayReassert)
+    screen.on('display-removed', handleDisplayReassert)
+    screen.on('display-metrics-changed', handleDisplayReassert)
+    cleanupScreenListeners = () => {
+      if (typeof screen.removeListener === 'function') {
+        screen.removeListener('display-added', handleDisplayReassert)
+        screen.removeListener('display-removed', handleDisplayReassert)
+        screen.removeListener('display-metrics-changed', handleDisplayReassert)
+      }
+    }
+  }
+
   win.on('closed', () => {
+    cleanupScreenListeners?.()
+    cleanupScreenListeners = null
     dragState = null
     resizeState = null
     ignoreMouseState = false
+    windowGhostMode = false
     if (mainWin === win) mainWin = null
   })
 
   const handleBoundsChange = (): void => {
     if (dragState || resizeState) return
-    if (boundsTimer) clearTimeout(boundsTimer)
-    boundsTimer = setTimeout(() => {
-      persistCurrentBounds()
-    }, 300)
+    scheduleBoundsPersist()
   }
 
   win.on('resize', handleBoundsChange)
   win.on('move', handleBoundsChange)
-
-  // Native right-click context menu
-  win.webContents.on('context-menu', async (_e, params) => {
-    const s = await loadSettings()
-    if (win.isDestroyed()) return
-    const editItems: Electron.MenuItemConstructorOptions[] = []
-    if (params.isEditable) {
-      editItems.push(
-        { role: 'cut' },
-        { role: 'copy' },
-        { role: 'paste' },
-        { role: 'selectAll' },
-        { type: 'separator' }
-      )
-    } else if (params.selectionText.trim().length > 0) {
-      editItems.push({ role: 'copy' }, { type: 'separator' })
-    }
-
-    const menu = Menu.buildFromTemplate([
-      ...editItems,
-      {
-        label: 'Settings',
-        click: () => win.webContents.send(IPC.command, 'openSettings')
-      },
-      {
-        label: 'Open file',
-        click: async () => {
-          const filePath = await openFileDialog(win)
-          if (filePath) {
-            await importFile(filePath, win).catch(() => { })
-          }
-        }
-      },
-      {
-        label: 'Import clipboard',
-        click: () => void importFromClipboard(win)
-      },
-      {
-        label: 'Page-by-page view',
-        type: 'checkbox',
-        checked: s.pageMode,
-        click: async (item) => {
-          const updated: Settings = { ...s, pageMode: item.checked }
-          await saveSettings(updated)
-          win.webContents.send(IPC.settingsUpdated, updated)
-        }
-      },
-      { type: 'separator' },
-      {
-        label: 'Snap to default location',
-        click: () => void applyWindowSettings(win, { snapTopCenter: true })
-      },
-      {
-        label: 'Save current size & location as default',
-        click: () => void applyWindowSettings(win, { captureDefaultBounds: true })
-      },
-      {
-        label: s.locked ? 'Unlock from screen' : 'Lock on screen',
-        click: () => win.webContents.send(IPC.command, 'toggleLock')
-      },
-      {
-        label: s.alwaysOnTop ? 'Disable Always on top' : 'Always on top',
-        click: async () => {
-          const next = !s.alwaysOnTop
-          const updated: Settings = { ...s, alwaysOnTop: next }
-          await saveSettings(updated)
-          applyWindowSettings(win, { alwaysOnTop: updated.locked || next })
-          win.webContents.send(IPC.settingsUpdated, updated)
-        }
-      },
-      { type: 'separator' },
-      {
-        label: 'Hide',
-        click: () => win.hide()
-      },
-      {
-        label: 'Quit',
-        click: () => app.quit()
-      }
-    ])
-    setSuppressAutoHide(true)
-    menu.popup({
-      window: win,
-      callback: () => {
-        setSuppressAutoHide(false)
-      }
-    })
-  })
 
   if (process.env['ELECTRON_RENDERER_URL']) {
     win.loadURL(process.env['ELECTRON_RENDERER_URL'])
@@ -513,6 +641,40 @@ export function deliverContentToWindow(
   }
 }
 
+async function snapToDefaultBounds(
+  win: BrowserWindow,
+  keepCurrentSizeWhenUnset: boolean
+): Promise<{ target: Rectangle; settings: Settings }> {
+  if (win.isMaximized()) {
+    win.unmaximize()
+  }
+  if (boundsTimer) {
+    clearTimeout(boundsTimer)
+    boundsTimer = null
+  }
+  const cur = win.getNormalBounds()
+  const display = screen.getDisplayMatching(cur)
+  const s = await loadSettings()
+  const displays = screen.getAllDisplays()
+  let target: Rectangle
+  if (s.defaultBounds) {
+    target = resolveDefaultBounds(s.defaultBounds, display.workArea)
+    if (!hasDisplayOverlap(target, displays)) {
+      target = computeTopCenterBounds(display.workArea, target.width, target.height)
+    }
+  } else if (keepCurrentSizeWhenUnset) {
+    target = computeTopCenterBounds(display.workArea, cur.width, cur.height)
+  } else {
+    target = resolveDefaultBounds(null, display.workArea)
+  }
+  reassertContentProtection(win, windowContentProtected)
+  win.setBounds(target)
+  reassertContentProtection(win, windowContentProtected)
+  s.bounds = target
+  await saveSettings(s)
+  return { target, settings: s }
+}
+
 export async function applyWindowSettings(
   win: BrowserWindow,
   payload: WindowApplyPayload
@@ -521,24 +683,29 @@ export async function applyWindowSettings(
 
   if (payload.hidden !== undefined) {
     if (payload.hidden) {
-      win.hide()
+      hideReaderWindow(win)
     } else {
-      metrics.start('show-window')
-      if (win.isMinimized()) {
-        win.restore()
-      }
-      win.show()
+      showReaderWindow(win, { focus: true })
     }
     return
   }
 
   if (payload.minimize) {
+    if (windowContentProtected) {
+      hideReaderWindow(win)
+      return
+    }
     manualMinimizeAllowed = true
     win.setMinimizable(true)
     win.minimize()
     setTimeout(() => {
       manualMinimizeAllowed = false
     }, 300)
+    return
+  }
+
+  if (payload.ghostMode !== undefined) {
+    setGhostMode(win, payload.ghostMode)
     return
   }
 
@@ -564,34 +731,54 @@ export async function applyWindowSettings(
   }
 
   if (payload.snapTopCenter) {
-    if (win.isMaximized()) {
-      win.unmaximize()
+    const { settings: updated } = await snapToDefaultBounds(win, true)
+    if (!win.isDestroyed()) {
+      win.webContents.send(IPC.settingsUpdated, updated)
     }
-    if (boundsTimer) {
-      clearTimeout(boundsTimer)
-      boundsTimer = null
-    }
+    return
+  }
+
+  if (payload.nudgeSize) {
     const cur = win.getNormalBounds()
-    const display = screen.getDisplayMatching(cur)
+    const target = applyWorkAreaClampedSize(
+      win,
+      cur.width + payload.nudgeSize.dw,
+      cur.height + payload.nudgeSize.dh
+    )
     const s = await loadSettings()
-    const displays = screen.getAllDisplays()
-    let target: Rectangle
-    if (s.defaultBounds) {
-      // User saved a custom default: use that exact size + position
-      target = resolveDefaultBounds(s.defaultBounds, display.workArea)
-      if (!hasDisplayOverlap(target, displays)) {
-        target = computeTopCenterBounds(display.workArea, target.width, target.height)
+    s.bounds = target
+    scheduleBoundsPersist()
+    return
+  }
+
+  if (payload.cycleSizePreset) {
+    const cur = win.getNormalBounds()
+    const matched = CYCLE_PRESETS.findIndex((preset) => {
+      if (preset === 'Default') return false
+      const dim = SIZE_PRESET_DIMS[preset]
+      return Math.abs(cur.width - dim.width) <= 4 && Math.abs(cur.height - dim.height) <= 4
+    })
+    presetCycleIndex =
+      matched >= 0
+        ? (matched + 1) % CYCLE_PRESETS.length
+        : (presetCycleIndex + 1) % CYCLE_PRESETS.length
+
+    const nextPreset = CYCLE_PRESETS[presetCycleIndex]
+    if (nextPreset === 'Default') {
+      const { target, settings: updated } = await snapToDefaultBounds(win, false)
+      if (!win.isDestroyed()) {
+        win.webContents.send(IPC.settingsUpdated, updated)
+        win.webContents.send(IPC.toast, `Size: Default (${target.width}×${target.height})`)
       }
-    } else {
-      // No custom default: snap to top-center but KEEP the current window size
-      target = computeTopCenterBounds(display.workArea, cur.width, cur.height)
+      return
     }
-    win.setBounds(target)
+    const dim = SIZE_PRESET_DIMS[nextPreset]
+    const target = applyWorkAreaClampedSize(win, dim.width, dim.height)
+    const s = await loadSettings()
     s.bounds = target
     await saveSettings(s)
-    // Notify renderer so the Default Location label refreshes
     if (!win.isDestroyed()) {
-      win.webContents.send(IPC.settingsUpdated, s)
+      win.webContents.send(IPC.toast, `Size: ${nextPreset}`)
     }
     return
   }
@@ -603,8 +790,13 @@ export async function applyWindowSettings(
 
   // Opacity is rendered via CSS --win-opacity on .app-viewport inside the transparent BrowserWindow
 
+  if (payload.contentProtection !== undefined) {
+    applyCaptureProtection(win, payload.contentProtection, true)
+  }
+
   if (payload.alwaysOnTop !== undefined) {
-    if (payload.alwaysOnTop) {
+    windowAlwaysOnTop = payload.alwaysOnTop
+    if (payload.alwaysOnTop || windowLocked) {
       win.setAlwaysOnTop(true, 'screen-saver')
     } else {
       win.setAlwaysOnTop(false)
@@ -614,7 +806,7 @@ export async function applyWindowSettings(
   if (payload.locked !== undefined) {
     windowLocked = payload.locked
     win.setMinimizable(!payload.locked)
-    if (payload.locked) {
+    if (payload.locked || windowAlwaysOnTop) {
       win.setAlwaysOnTop(true, 'screen-saver')
     } else if (payload.alwaysOnTop === undefined) {
       win.setAlwaysOnTop(false)
@@ -622,22 +814,10 @@ export async function applyWindowSettings(
   }
 
   if (payload.sizePreset) {
-    if (win.isMaximized()) {
-      win.unmaximize()
-    }
-    switch (payload.sizePreset) {
-      case 'Column':
-        win.setSize(398, 678)
-        break
-      case 'Compact':
-        win.setSize(438, 438)
-        break
-      case 'Wide':
-        win.setSize(938, 398)
-        break
-      case 'Stage':
-        win.setSize(1280, 720)
-        break
+    const dim = SIZE_PRESET_DIMS[payload.sizePreset]
+    if (dim) {
+      applyWorkAreaClampedSize(win, dim.width, dim.height)
+      scheduleBoundsPersist()
     }
   }
 }

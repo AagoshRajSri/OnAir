@@ -15,6 +15,13 @@ export type AITransformKind = 'summarize' | 'bullets' | 'simplify'
 
 export type ShortcutId =
   | 'toggleWindow'
+  | 'toggleGhost'
+  | 'cycleSizePreset'
+  | 'snapDefault'
+  | 'resizeWider'
+  | 'resizeNarrower'
+  | 'resizeTaller'
+  | 'resizeShorter'
   | 'importClipboard'
   | 'fontUp'
   | 'fontDown'
@@ -59,6 +66,8 @@ export interface Settings {
   uiTransitionSpeed: 'none' | 'fast' | 'normal' | 'slow'
   // ── Window ──────────────────────────────────────────────────
   opacity: number            // 0.30–1.00
+  contentProtection: boolean // hide window from screen shares, screenshots, and taskbar
+  openAtLogin: boolean       // start hidden (--hidden) at Windows login for instant Ctrl+Alt+R wake
   alwaysOnTop: boolean
   alwaysOpenAtTopCenter: boolean // always launch centered at top edge below camera
   locked: boolean
@@ -128,6 +137,8 @@ export const DEFAULT_SETTINGS: Settings = {
   uiTransitionSpeed: 'normal',
   // Window
   opacity: 1,
+  contentProtection: true,
+  openAtLogin: false,
   alwaysOnTop: true,
   alwaysOpenAtTopCenter: false,
   locked: false,
@@ -164,6 +175,13 @@ export const DEFAULT_SETTINGS: Settings = {
   bridgeStreamOnlyNew: true,
   shortcuts: {
     toggleWindow: 'Ctrl+Alt+R',
+    toggleGhost: 'Ctrl+Alt+G',
+    cycleSizePreset: 'Ctrl+Alt+W',
+    snapDefault: 'Ctrl+Alt+Home',
+    resizeWider: 'Ctrl+Alt+Shift+Right',
+    resizeNarrower: 'Ctrl+Alt+Shift+Left',
+    resizeTaller: 'Ctrl+Alt+Shift+Down',
+    resizeShorter: 'Ctrl+Alt+Shift+Up',
     importClipboard: 'Ctrl+Alt+V',
     fontUp: 'Ctrl+Alt+Up',
     fontDown: 'Ctrl+Alt+Down',
@@ -228,6 +246,9 @@ export const IPC = {
   windowResizeEnd: 'window:resize-end',
   windowSetIgnoreMouse: 'window:set-ignore-mouse',
   windowMaximizeChanged: 'window:maximize-changed',
+  windowGhostChanged: 'window:ghost-changed',
+  contextEditAction: 'window:context-edit',
+  appQuit: 'app:quit',
   settingsUpdated: 'settings:updated',
   metricsMark: 'metrics:mark',
   metricsEnabled: 'metrics:enabled',
@@ -289,16 +310,22 @@ export interface ContentIncomingPayload {
 
 export type ResizeEdge = 'n' | 's' | 'e' | 'w' | 'nw' | 'ne' | 'sw' | 'se'
 
+export type ContextEditAction = 'cut' | 'copy' | 'paste' | 'selectAll'
+
 export interface WindowApplyPayload {
   opacity?: number
+  contentProtection?: boolean
   alwaysOnTop?: boolean
   locked?: boolean
   hidden?: boolean
   minimize?: boolean
+  ghostMode?: boolean
   toggleMaximize?: boolean
   close?: boolean
   snapTopCenter?: boolean
   captureDefaultBounds?: boolean
+  cycleSizePreset?: boolean
+  nudgeSize?: { dw: number; dh: number }
   sizePreset?: 'Column' | 'Compact' | 'Wide' | 'Stage'
 }
 

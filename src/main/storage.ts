@@ -119,6 +119,8 @@ function clampSettings(s: Settings): Settings {
   if (!VALID_TOOLBAR_MODES.has(s.toolbarMode)) s.toolbarMode = 'hover'
   if (!VALID_TRANSITIONS.has(s.uiTransitionSpeed)) s.uiTransitionSpeed = 'normal'
   s.alwaysOnTop = s.alwaysOnTop !== false
+  s.contentProtection = s.contentProtection !== false
+  s.openAtLogin = Boolean(s.openAtLogin)
   s.alwaysOpenAtTopCenter = Boolean(s.alwaysOpenAtTopCenter)
   s.defaultBounds = clampBoundsRect(s.defaultBounds)
   s.minimizeOnBlur = Boolean(s.minimizeOnBlur)

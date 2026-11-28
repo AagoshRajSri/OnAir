@@ -21,6 +21,14 @@ import {
   reflowWrappedText
 } from '../lib/reflow'
 import RsvpView from './RsvpView'
+import {
+  IconChevronLeft,
+  IconChevronRight,
+  IconMinus,
+  IconPause,
+  IconPlay,
+  IconPlus
+} from './Icons'
 
 function BionicText({ text, strength }: { text: string; strength: number }): ReactElement {
   const segments = useMemo(() => tokenizeBionic(text, strength), [text, strength])
@@ -595,26 +603,26 @@ export default function Reader({
                 type="button"
                 className="reader-nav-btn"
                 aria-label="Previous answer"
-                title="Previous answer (Left / Ctrl+Alt+Left)"
+                data-tooltip="Previous answer (Left / Ctrl+Alt+Left)"
                 disabled={tabIndex <= 0}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => onStepAnswer(-1)}
               >
-                ←
+                <IconChevronLeft size={12} />
               </button>
-              <span className="reader-nav-count" title="Current / Total answers">
+              <span className="reader-nav-count" data-tooltip="Current / Total answers">
                 {tabIndex + 1} / {tabCount}
               </span>
               <button
                 type="button"
                 className="reader-nav-btn"
                 aria-label="Next answer"
-                title="Next answer (Right / Ctrl+Alt+Right)"
+                data-tooltip="Next answer (Right / Ctrl+Alt+Right)"
                 disabled={tabIndex < 0 || tabIndex >= tabCount - 1}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => onStepAnswer(1)}
               >
-                →
+                <IconChevronRight size={12} />
               </button>
             </div>
           </div>
@@ -630,7 +638,7 @@ export default function Reader({
   const isWideStage = !compactMode && stageSize.width >= 680
   const allowEdgeFade = settings.edgeFade && !settings.pageMode && stageSize.height >= 190
   const showReadingGuide = settings.readingGuide && !settings.pageMode && stageSize.height >= 120
-  const showScrollLabel = !compactMode || stageSize.width >= 230
+  const showScrollLabel = !compactMode && stageSize.width >= 380
 
   const progressRatio = settings.pageMode
     ? sentences.length > 1
@@ -738,26 +746,26 @@ export default function Reader({
                   type="button"
                   className="reader-nav-btn"
                   aria-label="Previous page"
-                  title="Previous page (Left / Ctrl+Alt+Left)"
+                  data-tooltip="Previous page (Left / Ctrl+Alt+Left)"
                   disabled={clampedIndex <= 0}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => stepSentence(-1)}
                 >
-                  ←
+                  <IconChevronLeft size={12} />
                 </button>
-                <span className="reader-nav-count" title="Current / Total pages">
+                <span className="reader-nav-count" data-tooltip="Current / Total pages">
                   {clampedIndex + 1} / {sentences.length}
                 </span>
                 <button
                   type="button"
                   className="reader-nav-btn"
                   aria-label="Next page"
-                  title="Next page (Right / Ctrl+Alt+Right)"
+                  data-tooltip="Next page (Right / Ctrl+Alt+Right)"
                   disabled={clampedIndex >= sentences.length - 1}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => stepSentence(1)}
                 >
-                  →
+                  <IconChevronRight size={12} />
                 </button>
               </>
             ) : (
@@ -766,26 +774,26 @@ export default function Reader({
                   type="button"
                   className="reader-nav-btn"
                   aria-label="Previous answer"
-                  title="Previous answer (Left / Ctrl+Alt+Left)"
+                  data-tooltip="Previous answer (Left / Ctrl+Alt+Left)"
                   disabled={tabIndex <= 0}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => onStepAnswer(-1)}
                 >
-                  ←
+                  <IconChevronLeft size={12} />
                 </button>
-                <span className="reader-nav-count" title="Current / Total answers">
+                <span className="reader-nav-count" data-tooltip="Current / Total answers">
                   {tabCount > 0 && tabIndex >= 0 ? `${tabIndex + 1} / ${tabCount}` : '0 / 0'}
                 </span>
                 <button
                   type="button"
                   className="reader-nav-btn"
                   aria-label="Next answer"
-                  title="Next answer (Right / Ctrl+Alt+Right)"
+                  data-tooltip="Next answer (Right / Ctrl+Alt+Right)"
                   disabled={tabIndex < 0 || tabIndex >= tabCount - 1}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => onStepAnswer(1)}
                 >
-                  →
+                  <IconChevronRight size={12} />
                 </button>
               </>
             )}
@@ -794,14 +802,14 @@ export default function Reader({
           {/* Center: speech timing & optical stage readout on medium+ windows */}
           {isMediumWidth && (
             <div className="reader-nav-center">
-              <span className="reader-hud-meta" title="Total words & estimated speech duration (~150 WPM)">
+              <span className="reader-hud-meta" data-tooltip="Total words & estimated speech duration (~150 WPM)">
                 {wordCount}w · ~{formatDurationCompact(remainingSec)}
               </span>
               {isWideStage && (
                 <>
                   <span
                     className="reader-hud-chip"
-                    title={
+                    data-tooltip={
                       settings.responsiveScale
                         ? `Responsive optics: ${optics.effectiveFontSize}px (base ${settings.fontSize}px) · ~${optics.estimatedCpl} chars/line`
                         : `Fixed font: ${optics.effectiveFontSize}px · ~${optics.estimatedCpl} chars/line`
@@ -814,7 +822,7 @@ export default function Reader({
                       <button
                         type="button"
                         className={`reader-nav-btn reader-hud-toggle${settings.readingGuide ? ' active' : ''}`}
-                        title="Toggle optical reading focus band"
+                        data-tooltip="Toggle optical reading focus band"
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={() => onSettingsChange({ readingGuide: !settings.readingGuide })}
                       >
@@ -823,7 +831,7 @@ export default function Reader({
                       <button
                         type="button"
                         className={`reader-nav-btn reader-hud-toggle${settings.smartReflow ? ' active' : ''}`}
-                        title="Toggle smart PDF / line-wrap reflow"
+                        data-tooltip="Toggle smart PDF / line-wrap reflow"
                         onMouseDown={(e) => e.preventDefault()}
                         onClick={() => onSettingsChange({ smartReflow: !settings.smartReflow })}
                       >
@@ -843,29 +851,24 @@ export default function Reader({
                 type="button"
                 className={`reader-nav-btn${scrolling ? ' scroll-active' : ''}`}
                 aria-label={scrolling ? 'Pause teleprompter scroll' : 'Start teleprompter scroll'}
-                title="Toggle teleprompter scrolling (Space / Ctrl+Alt+Space)"
+                data-tooltip="Toggle teleprompter scrolling (Space / Ctrl+Alt+Space)"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={toggleScroll}
               >
                 {scrolling ? (
                   <>
-                    <svg width="9" height="9" viewBox="0 0 9 9" fill="currentColor" style={{ flexShrink: 0 }}>
-                      <rect x="0" y="0" width="3.5" height="9" rx="1" />
-                      <rect x="5.5" y="0" width="3.5" height="9" rx="1" />
-                    </svg>
+                    <IconPause size={11} />
                     {showScrollLabel && 'Scroll'}
                   </>
                 ) : (
                   <>
-                    <svg width="9" height="9" viewBox="0 0 9 9" fill="currentColor" style={{ flexShrink: 0 }}>
-                      <path d="M1 0.5l7 4-7 4V0.5z" />
-                    </svg>
+                    <IconPlay size={11} />
                     {showScrollLabel && 'Scroll'}
                   </>
                 )}
               </button>
               {isWideStage && (
-                <div className="reader-speed-inline" title="Adjust teleprompter scroll speed ([ / ])">
+                <div className="reader-speed-inline" data-tooltip="Adjust teleprompter scroll speed ([ / ])">
                   <button
                     type="button"
                     className="reader-nav-btn"
@@ -874,7 +877,7 @@ export default function Reader({
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => adjustScrollSpeed(-10)}
                   >
-                    −
+                    <IconMinus size={11} />
                   </button>
                   <span className="reader-nav-count">{settings.autoScrollSpeed} px/s</span>
                   <button
@@ -885,7 +888,7 @@ export default function Reader({
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => adjustScrollSpeed(10)}
                   >
-                    +
+                    <IconPlus size={11} />
                   </button>
                 </div>
               )}

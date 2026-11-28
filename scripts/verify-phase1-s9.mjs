@@ -16,7 +16,7 @@
  * importFromClipboard() -> double-rAF measurement code paths.
  */
 import { spawn, execSync } from 'child_process'
-import { access, mkdir, readFile, rm, writeFile } from 'fs/promises'
+import { access, mkdir, readFile, rm, stat, writeFile } from 'fs/promises'
 import http from 'http'
 import os from 'os'
 import { join, resolve } from 'path'
@@ -61,14 +61,19 @@ function makeText(targetChars, prefix = '') {
 async function resolveTargetExe() {
   const localAppData = process.env.LOCALAPPDATA || join(os.homedir(), 'AppData', 'Local')
   const installedExe = join(localAppData, 'Programs', 'OnAir', 'OnAir.exe')
-  try {
-    await access(installedExe)
-    return { path: installedExe, kind: 'installed' }
-  } catch {
-    const unpackedExe = resolve(REPO_DIR, 'dist', 'win-unpacked', 'OnAir.exe')
-    await access(unpackedExe)
+  const unpackedExe = resolve(REPO_DIR, 'dist', 'win-unpacked', 'OnAir.exe')
+  const [installedStat, unpackedStat] = await Promise.all([
+    stat(installedExe).catch(() => null),
+    stat(unpackedExe).catch(() => null)
+  ])
+  if (unpackedStat && (!installedStat || unpackedStat.mtimeMs >= installedStat.mtimeMs)) {
     return { path: unpackedExe, kind: 'win-unpacked' }
   }
+  if (installedStat) {
+    return { path: installedExe, kind: 'installed' }
+  }
+  await access(unpackedExe)
+  return { path: unpackedExe, kind: 'win-unpacked' }
 }
 
 function getHardwareSpecs() {
@@ -329,6 +334,7 @@ await writeFile(
   JSON.stringify(
     {
       version: 1,
+      bounds: { x: 160, y: 100, width: 640, height: 480 },
       toolbarMode: 'always',
       autoScrollSpeed: 200,
       autoScrollLoop: false,
@@ -421,7 +427,7 @@ try {
 
   // 5) Theme switch (33 trials via Settings swatch clicks while 50k text is rendered)
   console.log('[S9] Running theme-switch trials...')
-  await evalJs(cdp, `document.querySelector('button[title^="Settings"]')?.click()`)
+  await evalJs(cdp, `document.querySelector('button[aria-label="Settings"]')?.click()`)
   await evalJs(
     cdp,
     `new Promise((res) => {
@@ -476,7 +482,7 @@ try {
   )
 
   for (let i = 1; i <= TRIALS; i++) {
-    await evalJs(cdp, `document.querySelector('button[title^="Settings"]')?.click()`)
+    await evalJs(cdp, `document.querySelector('button[aria-label="Settings"]')?.click()`)
     await evalJs(
       cdp,
       `new Promise((res) => {

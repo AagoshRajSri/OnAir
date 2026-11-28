@@ -14,7 +14,8 @@ import type {
   AIStreamChunkPayload,
   AIStreamDonePayload,
   AIStreamErrorPayload,
-  ResizeEdge
+  ResizeEdge,
+  ContextEditAction
 } from '../../shared/types'
 import { DEFAULT_SETTINGS } from '../../shared/types'
 import { applySettingsToDOM } from './lib/themes'
@@ -24,6 +25,25 @@ import Reader from './components/Reader'
 import Toolbar from './components/Toolbar'
 import SettingsPanel from './components/SettingsPanel'
 import PromptBar from './components/PromptBar'
+import ContextMenu, { type ContextMenuState } from './components/ContextMenu'
+import {
+  IconChevronLeft,
+  IconChevronRight,
+  IconClipboard,
+  IconClose,
+  IconDragCorner,
+  IconEdit,
+  IconEye,
+  IconFolder,
+  IconLock,
+  IconMaximize,
+  IconMode,
+  IconPause,
+  IconPlay,
+  IconSettings,
+  IconSparkles,
+  IconTopCenter
+} from './components/Icons'
 
 declare global {
   interface Window {
@@ -47,6 +67,8 @@ declare global {
       windowResizeMove: () => void
       windowResizeEnd: () => void
       windowSetIgnoreMouse: (ignore: boolean) => void
+      contextEditAction: (action: ContextEditAction) => void
+      appQuit: () => void
       bridgeStatusGet: () => Promise<BridgeStatus>
       bridgeTokenRegenerate: () => Promise<string>
       secretsSetKey: (provider: AIProviderId, apiKey: string) => Promise<void>
@@ -66,6 +88,7 @@ declare global {
       onAiStreamDone: (cb: (payload: AIStreamDonePayload) => void) => () => void
       onAiStreamError: (cb: (payload: AIStreamErrorPayload) => void) => () => void
       onMaximizeChanged: (cb: (maximized: boolean) => void) => () => void
+      onGhostModeChanged: (cb: (ghost: boolean) => void) => () => void
       getPathForFile: (file: File) => string
     }
   }
@@ -112,7 +135,16 @@ export default function App(): ReactElement {
   const [streamingSessionIds, setStreamingSessionIds] = useState<string[]>([])
   const [isDraggingOver, setIsDraggingOver] = useState(false)
   const [isMaximized, setIsMaximized] = useState(false)
+  const [isGhostMode, setIsGhostMode] = useState(false)
   const [isReaderScrolling, setIsReaderScrolling] = useState(false)
+  const [dockScrollEdges, setDockScrollEdges] = useState({ up: false, down: false })
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
+  const [domTooltip, setDomTooltip] = useState<{
+    text: string
+    left: number
+    top: number
+    below: boolean
+  } | null>(null)
   const [commandEvent, setCommandEvent] = useState<{ cmd: ShortcutId; seq: number } | null>(null)
   const [bridgeStatus, setBridgeStatus] = useState<BridgeStatus>({
     state: 'stopped',
@@ -133,6 +165,15 @@ export default function App(): ReactElement {
   const pendingAiChunkRef = useRef<AIStreamChunkPayload | null>(null)
   const aiChunkRafRef = useRef<number | null>(null)
   const modeSwitchStartRef = useRef<number | null>(null)
+  const extDockInnerRef = useRef<HTMLDivElement>(null)
+  const syncDockScrollEdges = useCallback(() => {
+    const el = extDockInnerRef.current
+    if (!el) return
+    const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
+    const up = maxScroll > 2 && el.scrollTop > 2
+    const down = maxScroll > 2 && el.scrollTop < maxScroll - 2
+    setDockScrollEdges((prev) => (prev.up === up && prev.down === down ? prev : { up, down }))
+  }, [])
   const activeAiStreamRef = useRef<{
     streamId: string
     sessionId: string
@@ -152,6 +193,93 @@ export default function App(): ReactElement {
   const draggingWinRef = useRef(false)
   const resizingEdgeRef = useRef<ResizeEdge | null>(null)
   const ignoreMouseRef = useRef(false)
+  const tooltipTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const tooltipTargetRef = useRef<HTMLElement | null>(null)
+
+  const hideDomTooltip = useCallback((): void => {
+    if (tooltipTimerRef.current !== null) {
+      clearTimeout(tooltipTimerRef.current)
+      tooltipTimerRef.current = null
+    }
+    tooltipTargetRef.current = null
+    setDomTooltip(null)
+  }, [])
+
+  useEffect(() => {
+    const onMouseOver = (e: MouseEvent): void => {
+      const target = (e.target as HTMLElement | null)?.closest('[data-tooltip]') as HTMLElement | null
+      if (!target) {
+        if (tooltipTargetRef.current) hideDomTooltip()
+        return
+      }
+      if (target === tooltipTargetRef.current) return
+      const tip = target.getAttribute('data-tooltip')
+      if (!tip) return
+      hideDomTooltip()
+      tooltipTargetRef.current = target
+      tooltipTimerRef.current = setTimeout(() => {
+        const shell = appShellRef.current
+        if (!shell || !target.isConnected) return
+        const shellRect = shell.getBoundingClientRect()
+        if (shellRect.height < 110) return
+        const rect = target.getBoundingClientRect()
+        const left = Math.max(
+          shellRect.left + 6,
+          Math.min(rect.left + rect.width / 2, shellRect.right - 6)
+        )
+        const preferBelow = rect.top - shellRect.top < 36
+        const top = preferBelow ? rect.bottom + 6 : rect.top - 6
+        setDomTooltip({
+          text: tip,
+          left,
+          top: Math.max(shellRect.top + 4, Math.min(top, shellRect.bottom - 24)),
+          below: preferBelow
+        })
+      }, 320)
+    }
+    const onClear = (): void => hideDomTooltip()
+    document.addEventListener('mouseover', onMouseOver, true)
+    document.addEventListener('pointerdown', onClear, true)
+    window.addEventListener('blur', onClear)
+    return () => {
+      hideDomTooltip()
+      document.removeEventListener('mouseover', onMouseOver, true)
+      document.removeEventListener('pointerdown', onClear, true)
+      window.removeEventListener('blur', onClear)
+    }
+  }, [hideDomTooltip])
+
+  const openContextMenu = useCallback(
+    (e: React.MouseEvent): void => {
+      e.preventDefault()
+      e.stopPropagation()
+      hideDomTooltip()
+      const shell = appShellRef.current
+      if (!shell) return
+      const rect = shell.getBoundingClientRect()
+      const rawTarget = e.target as HTMLElement | null
+      const editableEl = rawTarget?.closest('input, textarea, [contenteditable="true"]') as
+        | HTMLInputElement
+        | HTMLTextAreaElement
+        | HTMLElement
+        | null
+      const isEditable = Boolean(editableEl)
+      let hasSelection = false
+      if (editableEl && (editableEl.tagName === 'INPUT' || editableEl.tagName === 'TEXTAREA')) {
+        const inp = editableEl as HTMLInputElement | HTMLTextAreaElement
+        hasSelection = (inp.selectionStart ?? 0) !== (inp.selectionEnd ?? 0)
+      } else {
+        hasSelection = (window.getSelection()?.toString().trim().length ?? 0) > 0
+      }
+      setContextMenu({
+        x: Math.max(4, e.clientX - rect.left),
+        y: Math.max(4, e.clientY - rect.top),
+        isEditable,
+        hasSelection
+      })
+    },
+    [hideDomTooltip]
+  )
 
   const setIgnoreMouse = useCallback((ignore: boolean): void => {
     if (ignoreMouseRef.current === ignore) return
@@ -857,6 +985,17 @@ export default function App(): ReactElement {
       if (max) setIgnoreMouse(false)
     })
 
+    const unGhost = window.api.onGhostModeChanged((ghost) => {
+      setIsGhostMode(ghost)
+      ignoreMouseRef.current = ghost
+      if (ghost) {
+        setContextMenu(null)
+        hideDomTooltip()
+        setShowToolbar(false)
+        setIsDraggingOver(false)
+      }
+    })
+
     return () => {
       if (bridgeChunkRafRef.current !== null) {
         cancelAnimationFrame(bridgeChunkRafRef.current)
@@ -877,8 +1016,9 @@ export default function App(): ReactElement {
       unAiDone()
       unAiError()
       unMaximize()
+      unGhost()
     }
-  }, [handleNewContent, handleCommand, showToast, setIgnoreMouse])
+  }, [handleNewContent, handleCommand, showToast, setIgnoreMouse, hideDomTooltip])
 
   const enterEditMode = useCallback((): void => {
     const active = tabsRef.current.find((t) => t.id === activeTabIdRef.current)
@@ -935,7 +1075,6 @@ export default function App(): ReactElement {
         target &&
         (target.tagName === 'INPUT' ||
           target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
           target.isContentEditable)
       )
 
@@ -1167,6 +1306,23 @@ export default function App(): ReactElement {
     return () => window.removeEventListener('blur', handleWindowBlur)
   }, [finishHandleDrag, finishWindowResize])
 
+  const isCompactShell =
+    !isMaximized &&
+    !showSettings &&
+    !showPromptBar &&
+    !isEditing &&
+    (shellSize.width < 320 || shellSize.height < 200)
+
+  useEffect(() => {
+    if (!isCompactShell || !showToolbar) return
+    syncDockScrollEdges()
+    const el = extDockInnerRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const ro = new ResizeObserver(syncDockScrollEdges)
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [isCompactShell, showToolbar, syncDockScrollEdges])
+
   if (!window.api) {
     return (
       <div
@@ -1187,13 +1343,6 @@ export default function App(): ReactElement {
       </div>
     )
   }
-
-  const isCompactShell =
-    !isMaximized &&
-    !showSettings &&
-    !showPromptBar &&
-    !isEditing &&
-    (shellSize.width < 320 || shellSize.height < 200)
 
   const shouldShowToolbar =
     !isCompactShell &&
@@ -1249,7 +1398,6 @@ export default function App(): ReactElement {
                 key={tab.id}
                 className={`tab-item${isActive ? ' active' : ''}${isTabStreaming ? ' streaming' : ''}`}
                 onClick={() => switchToTab(tab.id)}
-                title={tab.title || 'Untitled'}
               >
                 <span className="tab-title">{tab.title || 'Untitled'}</span>
                 <button
@@ -1269,7 +1417,7 @@ export default function App(): ReactElement {
           <button
             type="button"
             className="tab-add"
-            title="New tab"
+            data-tooltip="New tab"
             aria-label="New tab"
             onClick={handleNewBlankTab}
           >
@@ -1283,7 +1431,9 @@ export default function App(): ReactElement {
   return (
     <div
       className={`app-viewport${isMaximized ? ' maximized' : ''}${isCompactShell ? ' compact-viewport' : ''}${showToolbar ? ' shell-hovered' : ''}`}
+      onContextMenu={(e) => e.preventDefault()}
       onMouseMove={(e) => {
+        if (isGhostMode) return
         if (draggingWinRef.current || resizingEdgeRef.current || isMaximized) {
           setIgnoreMouse(false)
           return
@@ -1299,7 +1449,8 @@ export default function App(): ReactElement {
     >
       <div
         ref={appShellRef}
-        className={`app-shell${isDraggingOver ? ' drag-active' : ''}${isCompactShell ? ' compact-shell' : ''}${showToolbar ? ' is-hovered' : ''}`}
+        className={`app-shell${isDraggingOver ? ' drag-active' : ''}${isCompactShell ? ' compact-shell' : ''}${showToolbar ? ' is-hovered' : ''}${isGhostMode ? ' ghost-active' : ''}`}
+        onContextMenu={openContextMenu}
         onDrop={handleDrop}
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
@@ -1334,12 +1485,20 @@ export default function App(): ReactElement {
               onLostPointerCapture={finishWindowResize}
             />
           ))}
+
+        {/* Persistent left-edge Ghost Mode glow (pointer-events: none, zero text space used) */}
+        <div
+          className="ghost-edge-glow"
+          data-ghost={isGhostMode ? 'active' : 'inactive'}
+          aria-hidden="true"
+        />
+
         {/* Drag strip across top: overlays top border in compact mode so text owns 100% vertical area */}
         <div className={`drag-strip${isCompactShell ? ' compact-drag' : ''}`}>
           {settings.clipboardWatch && <div className="watch-dot" />}
         </div>
 
-        {/* Standard top chrome when window is large enough; compact mode shifts controls outside */}
+        {/* Standard top chrome when window is large enough; compact mode shifts controls to left dock */}
         {!isCompactShell && topChromeContent}
 
         {/* Reader or live dynamic edit textarea */}
@@ -1353,7 +1512,7 @@ export default function App(): ReactElement {
                     type="button"
                     className="sp-btn"
                     onClick={() => void revertEditMode()}
-                    title="Revert changes made in this edit session"
+                    data-tooltip="Revert changes made in this edit session"
                   >
                     Revert
                   </button>
@@ -1362,7 +1521,7 @@ export default function App(): ReactElement {
                   type="button"
                   className="sp-btn accent"
                   onClick={exitEditMode}
-                  title="Done editing (Ctrl+Enter / Esc)"
+                  data-tooltip="Done editing (Ctrl+Enter / Esc)"
                 >
                   Done
                 </button>
@@ -1372,6 +1531,8 @@ export default function App(): ReactElement {
               key={currentSession?.id ?? 'new'}
               ref={editTextareaRef}
               className="edit-textarea"
+              autoComplete="off"
+              spellCheck={false}
               value={text}
               placeholder="Type or paste your script here..."
               autoFocus
@@ -1391,26 +1552,26 @@ export default function App(): ReactElement {
                     type="button"
                     className="reader-nav-btn"
                     aria-label="Previous answer"
-                    title="Previous answer"
+                    data-tooltip="Previous answer"
                     disabled={currentTabIndex <= 0}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => stepAnswer(-1)}
                   >
-                    ←
+                    <IconChevronLeft size={12} />
                   </button>
-                  <span className="reader-nav-count" title="Current / Total answers">
+                  <span className="reader-nav-count" data-tooltip="Current / Total answers">
                     {currentTabIndex >= 0 ? `${currentTabIndex + 1} / ${tabs.length}` : '0 / 0'}
                   </span>
                   <button
                     type="button"
                     className="reader-nav-btn"
                     aria-label="Next answer"
-                    title="Next answer"
+                    data-tooltip="Next answer"
                     disabled={currentTabIndex < 0 || currentTabIndex >= tabs.length - 1}
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => stepAnswer(1)}
                   >
-                    →
+                    <IconChevronRight size={12} />
                   </button>
                 </div>
               </div>
@@ -1458,9 +1619,42 @@ export default function App(): ReactElement {
           />
         )}
 
+        {/* In-DOM Right-Click Context Menu */}
+        {contextMenu && (
+          <ContextMenu
+            menu={contextMenu}
+            settings={settings}
+            shellRef={appShellRef}
+            onClose={() => setContextMenu(null)}
+            onEditAction={(action) => window.api.contextEditAction(action)}
+            onOpenSettings={() => setShowSettings(true)}
+            onOpenFile={() => void handleOpenFile()}
+            onImportClipboard={() => window.api.clipboardImport()}
+            onTogglePageMode={() => void handleSettingsChange({ pageMode: !settings.pageMode })}
+            onSnapDefault={() => void window.api.windowApply({ snapTopCenter: true })}
+            onCaptureDefault={() => void window.api.windowApply({ captureDefaultBounds: true })}
+            onToggleLock={handleToggleLock}
+            onToggleAlwaysOnTop={() => void handleSettingsChange({ alwaysOnTop: !settings.alwaysOnTop })}
+            onToggleGhost={() => void window.api.windowApply({ ghostMode: !isGhostMode })}
+            onHide={() => void window.api.windowApply({ hidden: true })}
+            onQuit={() => window.api.appQuit()}
+          />
+        )}
+
         {/* Toast notification */}
         {toast && <div className="toast">{toast}</div>}
       </div>
+
+      {/* In-DOM Tooltip overlay (zero native HWND) */}
+      {domTooltip && (
+        <div
+          className={`dom-tooltip${domTooltip.below ? ' below' : ''}`}
+          style={{ left: domTooltip.left, top: domTooltip.top }}
+          aria-hidden="true"
+        >
+          {domTooltip.text}
+        </div>
+      )}
 
       {/* Exterior side & bottom docks when extremely small and hovered (never obscures teleprompter text) */}
       {isCompactShell && showToolbar && (
@@ -1469,52 +1663,117 @@ export default function App(): ReactElement {
             className="ext-side-dock"
             onMouseEnter={enterChromeHover}
             onMouseLeave={scheduleLeaveChromeHover}
+            onWheel={(e) => e.stopPropagation()}
           >
-            <button
-              type="button"
-              className="ext-dock-btn"
-              title="Maximize / Enlarge"
-              aria-label="Maximize window"
-              onClick={() => window.api.windowApply({ toggleMaximize: true })}
+            <div
+              ref={extDockInnerRef}
+              className={`ext-side-dock-inner${dockScrollEdges.up ? ' can-scroll-up' : ''}${dockScrollEdges.down ? ' can-scroll-down' : ''}`}
+              onScroll={syncDockScrollEdges}
             >
-              □
-            </button>
-            <button
-              type="button"
-              className="ext-dock-btn"
-              title="Snap to default location & size"
-              aria-label="Snap to default location and size"
-              onClick={() => window.api.windowApply({ snapTopCenter: true })}
-            >
-              ⌂
-            </button>
-            <button
-              type="button"
-              className="ext-dock-btn"
-              title="Settings"
-              aria-label="Settings"
-              onClick={() => setShowSettings(true)}
-            >
-              ⚙
-            </button>
-            <button
-              type="button"
-              className={`ext-dock-btn${settings.locked ? ' active-lock' : ''}`}
-              title={settings.locked ? 'Unlock from screen' : 'Lock on screen'}
-              aria-label="Toggle lock"
-              onClick={handleToggleLock}
-            >
-              {settings.locked ? '🔒' : '🔓'}
-            </button>
-            <button
-              type="button"
-              className="ext-dock-btn close"
-              title="Close"
-              aria-label="Close window"
-              onClick={() => window.api.windowApply({ close: true })}
-            >
-              ✕
-            </button>
+              <button
+                type="button"
+                className="ext-dock-btn"
+                data-tooltip="Maximize / Enlarge"
+                aria-label="Maximize window"
+                onClick={() => window.api.windowApply({ toggleMaximize: true })}
+              >
+                <IconMaximize size={14} />
+              </button>
+              <button
+                type="button"
+                className="ext-dock-btn"
+                data-tooltip="Snap to default location & size"
+                aria-label="Snap to default location and size"
+                onClick={() => window.api.windowApply({ snapTopCenter: true })}
+              >
+                <IconTopCenter size={14} />
+              </button>
+              <button
+                type="button"
+                className="ext-dock-btn"
+                data-tooltip="Settings  Ctrl+Alt+S"
+                aria-label="Settings"
+                onClick={() => setShowSettings(true)}
+              >
+                <IconSettings size={14} />
+              </button>
+              <button
+                type="button"
+                className={`ext-dock-btn${settings.locked ? ' active-lock' : ''}`}
+                data-tooltip={settings.locked ? 'Unlock from screen  Ctrl+Alt+L' : 'Lock on screen  Ctrl+Alt+L'}
+                aria-label="Toggle lock"
+                onClick={handleToggleLock}
+              >
+                <IconLock locked={settings.locked} size={14} />
+              </button>
+              <button
+                type="button"
+                className="ext-dock-btn close"
+                data-tooltip="Close"
+                aria-label="Close window"
+                onClick={() => window.api.windowApply({ close: true })}
+              >
+                <IconClose size={14} />
+              </button>
+              <div className="ext-dock-sep" />
+              <button
+                type="button"
+                className="ext-dock-btn"
+                data-tooltip="Open file  Ctrl+O"
+                aria-label="Open file"
+                onClick={handleOpenFile}
+              >
+                <IconFolder size={14} />
+              </button>
+              <button
+                type="button"
+                className="ext-dock-btn"
+                data-tooltip="Import clipboard  Ctrl+Alt+V"
+                aria-label="Import clipboard"
+                onClick={() => window.api.clipboardImport()}
+              >
+                <IconClipboard size={14} />
+              </button>
+              <button
+                type="button"
+                className={`ext-dock-btn${isEditing ? ' active-edit' : ''}`}
+                data-tooltip={isEditing ? 'Finish editing  Ctrl+E' : 'Edit text  Ctrl+E'}
+                aria-label={isEditing ? 'Done editing' : 'Edit text'}
+                onClick={toggleEditMode}
+              >
+                <IconEdit size={14} />
+              </button>
+              <button
+                type="button"
+                className="ext-dock-btn"
+                data-tooltip="Quick AI prompt  Ctrl+Alt+P"
+                aria-label="Quick AI prompt"
+                onClick={() => {
+                  if (isEditing) exitEditMode()
+                  setShowPromptBar((v) => !v)
+                }}
+              >
+                <IconSparkles size={14} />
+              </button>
+              <button
+                type="button"
+                className={`ext-dock-btn${settings.readingMode !== 'flow' ? ' active-mode' : ''}`}
+                data-tooltip="Cycle reading mode  Ctrl+Alt+M"
+                aria-label="Cycle reading mode"
+                onClick={handleCycleMode}
+              >
+                <IconMode mode={settings.readingMode} size={14} />
+              </button>
+              <button
+                type="button"
+                className="ext-dock-btn"
+                data-tooltip="Hide window  Ctrl+Alt+R"
+                aria-label="Hide window"
+                onClick={() => window.api.windowApply({ hidden: true })}
+              >
+                <IconEye size={14} />
+              </button>
+            </div>
           </div>
           <div
             className="ext-bottom-dock"
@@ -1525,11 +1784,11 @@ export default function App(): ReactElement {
               type="button"
               className="ext-dock-btn"
               aria-label="Previous answer"
-              title="Previous answer"
+              data-tooltip="Previous answer"
               disabled={currentTabIndex <= 0}
               onClick={() => stepAnswer(-1)}
             >
-              ←
+              <IconChevronLeft size={14} />
             </button>
             <span className="ext-dock-count">
               {tabs.length > 0 && currentTabIndex >= 0 ? `${currentTabIndex + 1}/${tabs.length}` : '0/0'}
@@ -1538,25 +1797,25 @@ export default function App(): ReactElement {
               type="button"
               className="ext-dock-btn"
               aria-label="Next answer"
-              title="Next answer"
+              data-tooltip="Next answer"
               disabled={currentTabIndex < 0 || currentTabIndex >= tabs.length - 1}
               onClick={() => stepAnswer(1)}
             >
-              →
+              <IconChevronRight size={14} />
             </button>
             {!settings.pageMode && (
               <button
                 type="button"
                 className={`ext-dock-btn${isReaderScrolling ? ' active-scroll' : ''}`}
                 aria-label={isReaderScrolling ? 'Pause scroll' : 'Play scroll'}
-                title={isReaderScrolling ? 'Pause scroll (Space)' : 'Play scroll (Space)'}
+                data-tooltip={isReaderScrolling ? 'Pause scroll (Space)' : 'Play scroll (Space)'}
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => {
                   cmdSeq.current += 1
                   setCommandEvent({ cmd: 'toggleScroll', seq: cmdSeq.current })
                 }}
               >
-                {isReaderScrolling ? '⏸' : '▶'}
+                {isReaderScrolling ? <IconPause size={13} /> : <IconPlay size={13} />}
               </button>
             )}
           </div>
@@ -1592,21 +1851,7 @@ export default function App(): ReactElement {
           onPointerCancel={finishHandleDrag}
           onLostPointerCapture={finishHandleDrag}
         >
-          <svg
-            width="13"
-            height="13"
-            viewBox="0 0 14 14"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.6"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <polyline points="6,2 2,2 2,6" />
-            <polyline points="8,12 12,12 12,8" />
-            <line x1="2" y1="2" x2="12" y2="12" />
-          </svg>
+          <IconDragCorner size={14} />
         </button>
       )}
     </div>

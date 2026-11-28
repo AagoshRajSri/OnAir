@@ -7,13 +7,15 @@
 ## Features
 
 ### Floating Frameless Reader (Phase 1)
-- **Always on top**: Runs at `screen-saver` level so it stays visible during presentations and screen shares (`setContentProtection` is never used).
+- **Screen-capture, taskbar & cursor invisibility**: Protected by default via `setContentProtection(true)` (`WDA_EXCLUDEFROMCAPTURE`) + `skipTaskbar: true` (toggleable in **Settings → Window**), hiding OnAir from Zoom, Teams, Google Meet, Discord, OBS, Windows Game Bar, Snipping Tool, taskbar, and Alt+Tab / share pickers while locking DOM cursor glyphs to neutral `default` (`data-capture-protected="true"`) so buttons, text panes, and resize edges never betray hover states. Supports unified `Ctrl+Alt+R` recovery (across Hide, Minimize, `--hidden` startup, and single-instance icon relaunch) plus optional **Start hidden at Windows login** (`--hidden`).
+- **Ghost Mode (click-through) & keyboard mid-share sizing**: Press `Ctrl+Alt+G` for zero-tell mouse pass-through (`win.setIgnoreMouseEvents(true)`, non-persisted with conflict-guarding and auto-exit on `Ctrl+Alt+S`/`P` or relaunch), signaled cleanly by a **2.5 px left-edge amber glow strip** (`.ghost-edge-glow`) that consumes zero reading space; cycle practical presets via `Ctrl+Alt+W`, snap to default via `Ctrl+Alt+Home`, and resize mid-call via `Ctrl+Alt+Shift+Arrows`.
+- **Always on top**: Runs at `screen-saver` level so it stays pinned above presentations and full-screen meetings while hidden from viewers.
 - **Frameless shadowless transparent window**: Supports DPI-aware custom 8-edge/corner resizing (down to `180×110` including the bottom-left exterior drag gutter) and compositor alpha opacity (`--win-opacity`) with a clean shadowless card.
 - **Camera top-center & custom default bounds**: First-run placement centers the visible card below the webcam flush with the top edge (`computeTopCenterBounds`). Includes a **Snap** (`Top`) quick button, **Use Current** capture, editable custom `W`/`H`/`X`/`Y` default bounds, **Reset**, and **Always open at default location & size** on launch (preserving current window size when no custom default is saved).
-- **Unobstructed compact mode**: When resized below `320×200` (down to `180×110`), top chrome collapses into a hover overlay and navigation/snap/lock/settings controls shift to exterior side and bottom docks outside the card so the teleprompter text stays clear.
+- **Unobstructed compact mode & left-only scrollable docks**: When resized below `320×200` (down to `180×110`), top chrome collapses and controls move cleanly outside into a single **left-side** vertical pill dock (window, file/paste/edit/AI/mode, and hide actions) plus an exterior bottom navigation dock—leaving the right edge completely clear. Both the compact left dock and the standard top bar's left action group support smooth scrolling with hidden scrollbars (`scrollbar-width: none` / `::-webkit-scrollbar`) and progressive edge-fade overflow cues, paired with unified `16×16` SVG icons enlarged cleanly on small windows (`14–15 px`) and automatic `Scroll` label hiding below `380 px` stage width.
 - **Drag & lock controls**: Dedicated 10 px top drag strip + exterior circular drag handle, with position Lock (`Ctrl+Alt+L`) pinning always-on-top while keeping drag and resize active.
-- **Configurable toolbar**: 32 px toolbar supporting `Hover`, `Always`, and `Minimal` visibility modes (auto-collapsed below `100 px` height).
-- **Native Windows context menu**: Right-click menu with Cut, Copy, Paste, Select All, File/Clipboard import, Page mode, Snap to default, Save current size & location, Lock, Hide, Settings, and Quit.
+- **Configurable toolbar**: 32 px toolbar keeping all reading/window actions horizontally scrollable on the left (wheel-to-horizontal scrolling + fade-edge cues, right window controls pinned) and supporting `Hover`, `Always`, and `Minimal` visibility modes (auto-collapsed below `100 px` height).
+- **Capture-safe in-DOM UI & context menu**: Right-click menu, settings dropdowns, color pickers, and tooltips render purely in-DOM inside the protected HWND with zero external Chromium/Win32 popup leaks (uses Drag & Drop or `Ctrl+Alt+V` while sharing if avoiding the OS File Open dialog).
 - **Window size presets**: Column (398×678), Compact (438×438), Wide (938×398), and Stage (1280×720).
 - **State persistence**: Remembers window position and dimensions across restarts with disconnected multi-monitor overlap recovery.
 
@@ -103,7 +105,7 @@
 | **Extension Scope** | Least privilege | Manifest V3 permissions restricted to `["contextMenus", "storage"]`; no wildcards or broad hosts |
 | **AI Network Boundary** | Main process only | All HTTP/SSE/NDJSON requests execute solely in `src/main/ai/`; renderer & preload stay 100% offline |
 | **API Key Storage** | DPAPI encrypted | Secrets encrypted at rest in `userData/secrets.enc` via `safeStorage`; renderer only queries `secretsHasKey` boolean |
-| **Screen Capture** | Always visible | Content protection / capture-hiding APIs are **never** used; window remains visible in screen shares |
+| **Screen Capture** | Excluded (`WDA_EXCLUDEFROMCAPTURE`) | `setContentProtection(true)` + `skipTaskbar: true` default on across lifecycle & display hooks; Ghost Mode (`Ctrl+Alt+G`) click-through + `data-capture-protected` cursor lock; zero external popup HWNDs (`ContextMenu`, selects, color pickers, tooltips rendered in-DOM) |
 
 *Live runtime verification (`netstat` + `ws` client probes on `127.0.0.1:47821`): confirmed loopback-only `LISTENING` socket owned by `OnAir.exe` and `1008` policy rejection for foreign `Origin`, missing pairing token, and invalid handshake.*
 
@@ -126,7 +128,7 @@ npm run lint
 # Run TypeScript type check across all targets (app, node, extension)
 npm run typecheck
 
-# Run full Vitest test suite (101 tests)
+# Run full Vitest test suite (117 tests)
 npm test
 
 # Build production bundles
@@ -151,8 +153,8 @@ Then in Chrome:
 
 ## Benchmarks & Performance Reports
 
-### 1. Phase 1 §9 Latency, Smoothness & Memory Protocol (Installed Build)
-Measured directly on the installed NSIS build (`%LOCALAPPDATA%\Programs\OnAir\OnAir.exe`, Electron `45.5.0`) via `scripts/verify-phase1-s9.mjs` with `FR_METRICS=1` (`33` trials per latency metric with first `3` warm-up trials discarded $\rightarrow$ `30` measured trials). `clipboard-transfer` reads from real Windows clipboard population and `show-window` toggles visibility through the main-process window handler via CDP.
+### 1. Phase 1 §9 Latency, Smoothness & Memory Protocol (Packaged Build)
+Measured directly on the packaged build (`dist/win-unpacked/OnAir.exe`, Electron `45.5.0`) via `scripts/verify-phase1-s9.mjs` with `FR_METRICS=1` (`33` trials per latency metric with first `3` warm-up trials discarded $\rightarrow$ `30` measured trials). `clipboard-transfer` reads from real Windows clipboard population and `show-window` toggles visibility through the main-process window handler via CDP.
 
 **Test Host & Environment:**
 - **CPU**: `13th Gen Intel(R) Core(TM) i7-1360P` (12 cores / 16 logical processors, 2200 MHz max clock)
@@ -163,15 +165,15 @@ Measured directly on the installed NSIS build (`%LOCALAPPDATA%\Programs\OnAir\On
 
 | Metric | Workload | Measured Trials | Median | P95 | Min / Max | Spec Target |
 |---|---|---:|---:|---:|---:|---|
-| `show-window` | Hide $\rightarrow$ Show (`win.show()`) | 30 | **4.374 ms** | **5.770 ms** | 2.239 / 7.446 ms | Median `< 300 ms` |
-| `clipboard-transfer` | ~1,000 chars | 30 | **21.628 ms** | **32.018 ms** | 6.358 / 32.223 ms | Median `< 200 ms` |
-| `clipboard-transfer` | ~50,000 chars | 30 | **21.305 ms** | **30.440 ms** | 14.216 / 37.783 ms | Median `< 200 ms` |
-| `content-display` | ~1,000 chars | 30 | **20.900 ms** | **31.200 ms** | 5.800 / 31.700 ms | Median `< 100 ms` |
-| `content-display` | ~50,000 chars | 30 | **19.650 ms** | **28.600 ms** | 12.500 / 35.500 ms | Median `< 100 ms` |
-| `theme-switch` | Theme swatch (~50k chars) | 30 | **24.550 ms** | **29.800 ms** | 20.400 / 32.300 ms | Median `< 100 ms` |
-| `session-switch` | ~100,000 chars | 30 | **29.650 ms** | **35.400 ms** | 18.900 / 36.300 ms | Median `< 300 ms` |
-| `Smoothness` | 10 s auto-scroll @ speed `200` | 10 s run | **60.141 FPS** avg | **0.0%** > 33 ms | — | $\ge$ 55 FPS, $\le$ 1% > 33 ms |
-| `Idle memory` | 60 s idle, 4 processes (no flags) | 4 procs | **108.94 MB** *(Task Mgr)* | — | 197.57 MB private commit / 390.34 MB total WS | Proposed `< 250 MB` |
+| `show-window` | Hide $\rightarrow$ Show (`win.show()`) | 31 | **5.073 ms** | **6.491 ms** | 3.903 / 7.214 ms | Median `< 300 ms` |
+| `clipboard-transfer` | ~1,000 chars | 30 | **23.432 ms** | **27.420 ms** | 3.969 / 31.563 ms | Median `< 200 ms` |
+| `clipboard-transfer` | ~50,000 chars | 30 | **20.142 ms** | **30.471 ms** | 13.644 / 35.522 ms | Median `< 200 ms` |
+| `content-display` | ~1,000 chars | 30 | **21.700 ms** | **26.000 ms** | 2.300 / 30.000 ms | Median `< 100 ms` |
+| `content-display` | ~50,000 chars | 30 | **18.200 ms** | **28.000 ms** | 11.700 / 32.600 ms | Median `< 100 ms` |
+| `theme-switch` | Theme swatch (~50k chars) | 30 | **22.600 ms** | **30.400 ms** | 19.700 / 30.600 ms | Median `< 100 ms` |
+| `session-switch` | ~100,000 chars | 30 | **28.550 ms** | **35.100 ms** | 19.500 / 35.100 ms | Median `< 300 ms` |
+| `Smoothness` | 10 s auto-scroll @ speed `200` | 10 s run | **60.065 FPS** avg | **0.0%** > 33 ms | — | $\ge$ 55 FPS, $\le$ 1% > 33 ms |
+| `Idle memory` | 60 s idle, 4 processes (no flags) | 4 procs | **108.12 MB** *(Task Mgr)* | — | 196.65 MB private commit / 360.01 MB total WS | Proposed `< 250 MB` |
 
 *(Task Manager's `Memory` metric sums `WorkingSetPrivate` across all 4 `OnAir.exe` processes without double-counting shared Chromium binaries. Note on measurement path: synthetic `WM_HOTKEY` global keystrokes are isolated in non-interactive Windows shells, so `scripts/verify-phase1-s9.mjs` invokes `window.api.windowApply({ hidden })` and `window.api.clipboardImport()` over CDP after real Windows clipboard updates; this bypasses OS `WM_HOTKEY` queue dispatch before `metrics.start()` and converges on the identical `win.show()` -> `win.on('show')` and `importFromClipboard()` -> double-`rAF` pipelines.)*
 
@@ -213,7 +215,7 @@ Measured directly on the packaged Electron build (`dist/win-unpacked/OnAir.exe`)
 
 ## Test Coverage Summary
 
-OnAir maintains **101 automated tests across 14 test suites** (100% passing):
+OnAir maintains **117 automated tests across 16 test suites** (100% passing):
 
 1. **`tests/normalize.test.ts`** (10 tests): CRLF/CR normalization, NUL stripping, trailing whitespace trimming, newline collapsing, edit mode constraints.
 2. **`tests/storage.test.ts`** (8 tests): Session history pruning, 7-day retention limit, 20-session cap, sort order integrity, default settings (`streamOnlyNew`, `autoScrollOnStream`, `alwaysOpenAtTopCenter`, `defaultBounds`).
@@ -229,3 +231,5 @@ OnAir maintains **101 automated tests across 14 test suites** (100% passing):
 12. **`tests/sse-parser.test.ts`** (8 tests): Split multi-byte UTF-8 / TCP chunk boundaries, `[DONE]` & provider SSE/NDJSON parsers, 16 ms coalescing, HTTP 401/429 error toasts, mid-stream `AbortController` cancellation, localhost-only Ollama URL validation.
 13. **`tests/optics-reflow.test.ts`** (9 tests): Smart PDF/copy soft-wrap recovery (`reflowWrappedText`), heading & `Key: Value` preservation, speech duration telemetry, viewport-responsive & compact optical font scaling (`computeStageOptics`), dark-polarity tracking, dynamic RSVP sizing, and `AutoScroller` frame clamping & streaming overflow lifecycle.
 14. **`tests/window-bounds.test.ts`** (3 tests): Camera top-center placement (`computeTopCenterBounds`), secondary monitor workArea clamping, and custom `defaultBounds` resolution (`resolveDefaultBounds`).
+15. **`tests/window-protection.test.ts`** (10 tests): `setContentProtection(true)` + `skipTaskbar: true` pre-show enforcement, `ready-to-show`/`restore`/display-change re-assertion, protected hide-on-minimize routing, unified `showReaderWindow()`/`hideReaderWindow()` recovery without `setSkipTaskbar` churn, `--hidden` startup suppression, packaged-only `openAtLogin` login-item sync, Ghost Mode pass-through & anti-lockout guards, DPI-safe keyboard resize/preset clamping, and conflict-free global shortcut registration (`Ctrl+Alt+G`, `W`, `Home`, `Shift+Arrows`, `S`, `P`).
+16. **`tests/ui-compact.test.ts`** (6 tests): Unified `16×16` SVG `Icons` rendering without Unicode/emoji fallbacks across `Toolbar`, `Reader`, `RsvpView`, and `PromptBar`; `Scroll` label auto-hiding under `380px`; left-only scrollable toolbars with hidden scrollbars, fade-edge scroll cues, and enlarged small-window dock icons; and left-edge `.ghost-edge-glow` overlay replacing `.ghost-pill`.

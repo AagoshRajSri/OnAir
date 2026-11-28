@@ -85,6 +85,7 @@ export function applySettingsToDOM(settings: Settings): void {
   }
   root.style.setProperty('--ui-transition', speeds[settings.uiTransitionSpeed ?? 'normal'] ?? speeds['normal'])
   root.style.setProperty('--win-opacity', String(Math.max(0.3, Math.min(1, settings.opacity ?? 1))))
+  root.dataset.captureProtected = settings.contentProtection !== false ? 'true' : 'false'
 
   document.body.style.backgroundColor = 'transparent'
   document.body.style.color = colors.text

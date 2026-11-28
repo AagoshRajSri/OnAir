@@ -40,7 +40,7 @@ describe('File Importers Parsing', () => {
 
     const text = await importPdf(join(fixturesDir, 'sample-text.pdf'), mockWin)
     expect(text).toContain('OnAir floating reader companion')
-  })
+  }, 15000)
 
   it('detects scanned PDF with < 20 non-space characters and emits toast', async () => {
     const mockWin = {

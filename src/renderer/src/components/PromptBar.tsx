@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ReactElement } from 'react'
 import type { AIProviderId, AITransformKind } from '../../../shared/types'
+import { IconClose, IconReturn, IconStop } from './Icons'
 
 interface PromptBarProps {
   hasContextText: boolean
@@ -61,6 +62,8 @@ export default function PromptBar({
           ref={inputRef}
           type="text"
           className="prompt-bar-input"
+          autoComplete="off"
+          spellCheck={false}
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
           placeholder={
@@ -78,28 +81,30 @@ export default function PromptBar({
             type="button"
             className="prompt-bar-btn stop"
             onClick={onAbort}
-            title="Stop streaming (Esc)"
+            data-tooltip="Stop streaming (Esc)"
           >
-            ■ Stop
+            <IconStop size={10} />
+            Stop
           </button>
         ) : (
           <button
             type="submit"
             className="prompt-bar-btn primary"
             disabled={!prompt.trim()}
-            title="Run prompt (Enter)"
+            data-tooltip="Run prompt (Enter)"
           >
-            Run ↵
+            Run
+            <IconReturn size={11} />
           </button>
         )}
         <button
           type="button"
           className="prompt-bar-btn"
           onClick={isStreaming ? onAbort : onClose}
-          title={isStreaming ? 'Stop stream (Esc)' : 'Close (Esc)'}
+          data-tooltip={isStreaming ? 'Stop stream (Esc)' : 'Close (Esc)'}
           aria-label="Close prompt bar"
         >
-          ×
+          <IconClose size={12} />
         </button>
       </form>
 
@@ -111,7 +116,7 @@ export default function PromptBar({
               type="button"
               className="prompt-chip"
               disabled={!hasContextText || isStreaming}
-              title={
+              data-tooltip={
                 hasContextText
                   ? `${chip.label} active session text`
                   : 'Load or paste text first to transform'
@@ -122,7 +127,7 @@ export default function PromptBar({
             </button>
           ))}
         </div>
-        <span className="prompt-bar-meta" title="Active AI provider and model (change in Settings)">
+        <span className="prompt-bar-meta" data-tooltip="Active AI provider and model (change in Settings)">
           {provider} · {model}
         </span>
       </div>
