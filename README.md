@@ -73,7 +73,22 @@
   - New bridge IDs automatically create clean separate sessions.
   - **Stream only new answers** (`streamOnlyNew` fresh-start mode) skips already-settled chat replies when enabling mirroring so only newly arriving answers stream to OnAir.
 - **Settings UI**:
-  - Dedicated Browser Bridge section displaying live bridge status (`Listening (47821 · 1 active)` / `Port in use`), editable port, Extension ID input, and a copyable/regenerable 64-char pairing token.
+  - Dedicated Browser Bridge section supporting **Local (`127.0.0.1`)** and **Remote Room (E2EE)** modes, live status badges, editable port / Extension ID / Relay Worker URL, and copyable pairing credentials.
+
+### Remote Room Relay (Cloudflare Workers + Zero-Trust E2EE)
+Stream live ChatGPT/Claude answers from **Laptop B** (Chrome + OnAir Bridge) to **Laptop A** (OnAir Desktop) across any Wi-Fi or network with **zero extra downloads** (no VPN, no Tailscale, no port forwarding) and **zero trust in the relay server**:
+- **Zero-Trust E2EE (`src/shared/relay-crypto.ts`)**: Pairing code `OA1.<roomId>.<secret>` keeps the 256-bit secret out of the relay URL; HKDF-SHA256 derives a non-extractable AES-256-GCM key with per-frame 96-bit random IVs and AAD binding (`OA1|roomId|role|sid|seq`).
+- **Windows DPAPI Secret Isolation**: Only the public `remoteRoomId` is saved in `settings.json`; the full pairing code is encrypted at rest in `userData/secrets.enc` via `safeStorage` and copied directly to the clipboard from the main process.
+- **Cloudflare Workers Free Plan (`relay/`)**: Standalone Durable Object (`RelayRoom` with `new_sqlite_classes` and WebSocket Hibernation API) forwards opaque `{ v, role, sid, seq, iv, ct }` ciphertext envelopes with **0 bytes** written to Durable Object storage.
+
+#### Deploying Your Relay (3 Steps)
+```bash
+cd relay && npm install
+npx wrangler login && npx wrangler deploy
+```
+1. Copy the deployed `https://onair-relay.<subdomain>.workers.dev` URL printed by Wrangler.
+2. On **Laptop A (OnAir Desktop)** → **Settings → Browser Bridge**: switch **Bridge Mode** to **Remote Room (E2EE)**, paste the Worker URL, click **Generate New Room**, and click **Copy Pairing Code**.
+3. On **Laptop B (Chrome → OnAir Bridge popup)** → **Connection → Remote Room (E2EE)**: paste the Worker URL and Pairing Code, click **Save & Connect**, then toggle **Mirror this tab** on ChatGPT or Claude.
 
 ### Speed Engine & Streaming AI Pipeline (Phase 3)
 - **Reading Modes (`Ctrl+Alt+M` to cycle)**:

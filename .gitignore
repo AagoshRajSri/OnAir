@@ -3,6 +3,8 @@ out/
 dist/
 extension/dist/
 /extension/dist/
+relay/node_modules/
+relay/.wrangler/
 *.log
 *.tsbuildinfo
 .DS_Store

@@ -1,5 +1,6 @@
-import { app, ipcMain } from 'electron'
+import { app, clipboard, ipcMain } from 'electron'
 import { IPC } from '../shared/types'
+import { generatePairingCode } from '../shared/relay-crypto'
 import type {
   Settings,
   Session,
@@ -41,7 +42,20 @@ import {
   getAppBridgeStatus,
   updateAppBridgeConfig
 } from './bridge'
-import { setSecretKey, hasSecretKey, deleteSecretKey } from './secrets'
+import {
+  getAppRelayStatus,
+  getCombinedBridgeStatus,
+  updateAppRelayConfig
+} from './relay-client'
+import { emitCombinedBridgeStatus, startBridgeForSettings } from './bridge-runtime'
+import {
+  setSecretKey,
+  hasSecretKey,
+  deleteSecretKey,
+  setRemotePairingCode,
+  getRemotePairingCode,
+  deleteRemotePairingCode
+} from './secrets'
 import { abortAiStream, listProviderModels, runAiStream } from './ai/client'
 
 export function setupIpc(): void {
@@ -61,7 +75,16 @@ export function setupIpc(): void {
     }
     await saveSettings(updated)
 
-    if (
+    if (patch.bridgeMode !== undefined && updated.bridgeMode !== current.bridgeMode) {
+      await startBridgeForSettings(updated)
+    } else if (updated.bridgeMode === 'remote') {
+      if (patch.remoteRelayUrl !== undefined || patch.bridgeStreamOnlyNew !== undefined) {
+        await updateAppRelayConfig({
+          relayUrl: updated.remoteRelayUrl,
+          streamOnlyNew: updated.bridgeStreamOnlyNew
+        })
+      }
+    } else if (
       patch.bridgePort !== undefined ||
       patch.bridgeToken !== undefined ||
       patch.bridgeExtensionId !== undefined ||
@@ -215,8 +238,9 @@ export function setupIpc(): void {
     metrics.handleMark(payload)
   })
 
-  ipcMain.handle(IPC.bridgeStatusGet, () => {
-    return getAppBridgeStatus()
+  ipcMain.handle(IPC.bridgeStatusGet, async () => {
+    const settings = await loadSettings()
+    return getCombinedBridgeStatus(settings.bridgeMode, getAppBridgeStatus(), getAppRelayStatus())
   })
 
   ipcMain.handle(IPC.bridgeTokenRegenerate, async () => {
@@ -232,6 +256,59 @@ export function setupIpc(): void {
       win.webContents.send(IPC.settingsUpdated, updated)
     }
     return updated.bridgeToken
+  })
+
+  ipcMain.handle(IPC.bridgeRemoteGenerate, async () => {
+    const win = getMainWindow()
+    const { pairingCode, roomId } = generatePairingCode()
+    await setRemotePairingCode(pairingCode)
+    const current = await loadSettings()
+    const updated: Settings = {
+      ...current,
+      remoteRoomId: roomId
+    }
+    await saveSettings(updated)
+    if (updated.bridgeMode === 'remote') {
+      await updateAppRelayConfig({
+        relayUrl: updated.remoteRelayUrl,
+        pairingCode,
+        streamOnlyNew: updated.bridgeStreamOnlyNew
+      })
+      emitCombinedBridgeStatus('remote')
+    }
+    if (win && !win.isDestroyed()) {
+      win.webContents.send(IPC.settingsUpdated, updated)
+    }
+    return { remoteRoomId: roomId }
+  })
+
+  ipcMain.handle(IPC.bridgeRemoteCopy, async () => {
+    const pairingCode = await getRemotePairingCode()
+    if (!pairingCode) return false
+    clipboard.writeText(pairingCode)
+    return true
+  })
+
+  ipcMain.handle(IPC.bridgeRemoteClear, async () => {
+    const win = getMainWindow()
+    await deleteRemotePairingCode()
+    const current = await loadSettings()
+    const updated: Settings = {
+      ...current,
+      remoteRoomId: ''
+    }
+    await saveSettings(updated)
+    if (updated.bridgeMode === 'remote') {
+      await updateAppRelayConfig({
+        relayUrl: updated.remoteRelayUrl,
+        pairingCode: null,
+        streamOnlyNew: updated.bridgeStreamOnlyNew
+      })
+      emitCombinedBridgeStatus('remote')
+    }
+    if (win && !win.isDestroyed()) {
+      win.webContents.send(IPC.settingsUpdated, updated)
+    }
   })
 
   ipcMain.handle(IPC.secretsSetKey, async (_e, provider: AIProviderId, apiKey: string) => {

@@ -1,7 +1,6 @@
 import { app, nativeTheme } from 'electron'
 import {
   createReaderWindow,
-  deliverContentToWindow,
   getMainWindow,
   showReaderWindow,
   syncLoginItemSettings
@@ -10,9 +9,8 @@ import { registerShortcuts, unregisterAll } from './shortcuts'
 import { setupIpc } from './ipc'
 import { loadSettings, pruneSessions } from './storage'
 import { startClipboardWatcher } from './clipboard'
-import { startAppBridge, stopAppBridge } from './bridge'
+import { startBridgeForSettings, stopAllBridges } from './bridge-runtime'
 import { abortAiStream } from './ai/client'
-import { isMetricsEnabled } from './metrics'
 import { IPC } from '../shared/types'
 
 if (!app.requestSingleInstanceLock()) {
@@ -53,24 +51,7 @@ if (!app.requestSingleInstanceLock()) {
       }
     }
 
-    await startAppBridge(
-      {
-        port: settings.bridgePort,
-        token: settings.bridgeToken,
-        extensionId: settings.bridgeExtensionId,
-        streamOnlyNew: settings.bridgeStreamOnlyNew
-      },
-      {
-        metricsEnabled: isMetricsEnabled,
-        onContent: (payload) => deliverContentToWindow(getMainWindow(), payload),
-        onStatusChange: (status) => {
-          const w = getMainWindow()
-          if (w && !w.isDestroyed()) {
-            w.webContents.send(IPC.bridgeStatusUpdated, status)
-          }
-        }
-      }
-    )
+    await startBridgeForSettings(settings)
 
     if (settings.clipboardWatch) {
       startClipboardWatcher(getMainWindow)
@@ -91,6 +72,6 @@ if (!app.requestSingleInstanceLock()) {
   app.on('will-quit', () => {
     unregisterAll()
     abortAiStream()
-    void stopAppBridge()
+    void stopAllBridges()
   })
 }

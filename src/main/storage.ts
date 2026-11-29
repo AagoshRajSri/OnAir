@@ -4,6 +4,7 @@ import { promises as fs } from 'fs'
 import { randomBytes } from 'crypto'
 import type { Settings, Session, ThemeId, ReadingMode, AIProviderId } from '../shared/types'
 import { DEFAULT_SETTINGS } from '../shared/types'
+import { isValidRoomId, normalizeRelayUrl } from '../shared/relay-crypto'
 
 function getUserDataPath(): string {
   return app.getPath('userData')
@@ -100,6 +101,9 @@ function clampSettings(s: Settings): Settings {
   s.autoScrollSpeed = clampNum(s.autoScrollSpeed, 10, 400, 60, true)
   s.bridgePort = clampNum(s.bridgePort, 1024, 65535, 47821, true)
   s.bridgeExtensionId = typeof s.bridgeExtensionId === 'string' ? s.bridgeExtensionId.trim() : ''
+  s.bridgeMode = s.bridgeMode === 'remote' ? 'remote' : 'local'
+  s.remoteRelayUrl = normalizeRelayUrl(s.remoteRelayUrl) ?? ''
+  s.remoteRoomId = isValidRoomId(s.remoteRoomId) ? s.remoteRoomId : ''
   // New fields with safe defaults
   s.textShadow = Boolean(s.textShadow)
   s.textShadowColor = clampHex(s.textShadowColor, '#ffffff')

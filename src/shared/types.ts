@@ -98,10 +98,13 @@ export interface Settings {
   // ── System ──────────────────────────────────────────────────
   bounds: { x: number; y: number; width: number; height: number } | null
   defaultBounds: { x: number; y: number; width: number; height: number } | null
+  bridgeMode: BridgeMode
   bridgePort: number
   bridgeToken: string
   bridgeExtensionId: string
   bridgeStreamOnlyNew: boolean // skip old settled replies on open/toggle; stream only new answers
+  remoteRelayUrl: string
+  remoteRoomId: string
   shortcuts: Record<ShortcutId, string>
 }
 
@@ -169,10 +172,13 @@ export const DEFAULT_SETTINGS: Settings = {
   // System
   bounds: null,
   defaultBounds: null,
+  bridgeMode: 'local',
   bridgePort: 47821,
   bridgeToken: '',
   bridgeExtensionId: '',
   bridgeStreamOnlyNew: true,
+  remoteRelayUrl: '',
+  remoteRoomId: '',
   shortcuts: {
     toggleWindow: 'Ctrl+Alt+R',
     toggleGhost: 'Ctrl+Alt+G',
@@ -198,14 +204,23 @@ export const DEFAULT_SETTINGS: Settings = {
 
 export type BridgeProvider = 'chatgpt' | 'claude' | 'selection'
 
+export type BridgeMode = 'local' | 'remote'
+
 export type BridgeState = 'stopped' | 'listening' | 'error'
 
+export type RemoteBridgeState = 'stopped' | 'connecting' | 'connected' | 'reconnecting' | 'error'
+
 export interface BridgeStatus {
+  mode?: BridgeMode
   state: BridgeState
   port: number
   error: string | null
   connectedClients: number
   pairedExtensionId: string
+  remoteState?: RemoteBridgeState
+  remoteError?: string | null
+  remoteRoomId?: string
+  remoteSendersConnected?: number
 }
 
 export interface Session {
@@ -255,6 +270,9 @@ export const IPC = {
   bridgeStatusGet: 'bridge:status-get',
   bridgeStatusUpdated: 'bridge:status-updated',
   bridgeTokenRegenerate: 'bridge:token-regenerate',
+  bridgeRemoteGenerate: 'bridge:remote-generate',
+  bridgeRemoteCopy: 'bridge:remote-copy',
+  bridgeRemoteClear: 'bridge:remote-clear',
   aiStreamStart: 'ai:stream-start',
   aiStreamAbort: 'ai:stream-abort',
   aiListModels: 'ai:list-models',

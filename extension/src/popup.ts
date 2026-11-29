@@ -1,9 +1,15 @@
+import { normalizeRelayUrl, parsePairingCode } from '../../src/shared/relay-crypto'
+
 const DEFAULT_PORT = 47821
 
 interface PopupState {
   extensionId: string
+  bridgeMode: 'local' | 'remote'
   port: number
   token: string
+  remoteRelayUrl: string
+  remotePairingCode: string
+  remoteReceiverOnline: boolean
   streamOnlyNew: boolean
   tabEnabled: boolean
   contentAttached: boolean
@@ -46,11 +52,18 @@ async function initPopup(): Promise<void> {
   const setupToggle = document.getElementById('setup-toggle') as HTMLButtonElement
   const setupMeta = document.getElementById('setup-meta') as HTMLElement
   const setupBody = document.getElementById('setup-body') as HTMLElement
+  const modeLocalBtn = document.getElementById('mode-local-btn') as HTMLButtonElement
+  const modeRemoteBtn = document.getElementById('mode-remote-btn') as HTMLButtonElement
+  const localFields = document.getElementById('local-fields') as HTMLElement
+  const remoteFields = document.getElementById('remote-fields') as HTMLElement
   const extIdInput = document.getElementById('ext-id') as HTMLInputElement
   const copyExtIdBtn = document.getElementById('copy-ext-id') as HTMLButtonElement
   const portInput = document.getElementById('port-input') as HTMLInputElement
   const tokenInput = document.getElementById('token-input') as HTMLInputElement
   const toggleTokenBtn = document.getElementById('toggle-token-btn') as HTMLButtonElement
+  const relayUrlInput = document.getElementById('relay-url-input') as HTMLInputElement
+  const pairingCodeInput = document.getElementById('pairing-code-input') as HTMLInputElement
+  const togglePairingBtn = document.getElementById('toggle-pairing-btn') as HTMLButtonElement
   const saveBtn = document.getElementById('save-btn') as HTMLButtonElement
   const feedback = document.getElementById('feedback') as HTMLElement
   const errorBox = document.getElementById('error-box') as HTMLElement
@@ -61,6 +74,18 @@ async function initPopup(): Promise<void> {
 
   let fieldsInitialized = false
   let setupExpandedUserChoice: boolean | null = null
+  let draftMode: 'local' | 'remote' = 'local'
+
+  const applyModeUi = (mode: 'local' | 'remote'): void => {
+    draftMode = mode
+    const isRemote = mode === 'remote'
+    modeLocalBtn.classList.toggle('active', !isRemote)
+    modeLocalBtn.setAttribute('aria-selected', String(!isRemote))
+    modeRemoteBtn.classList.toggle('active', isRemote)
+    modeRemoteBtn.setAttribute('aria-selected', String(isRemote))
+    localFields.hidden = isRemote
+    remoteFields.hidden = !isRemote
+  }
 
   const setSetupExpanded = (expanded: boolean): void => {
     setupBody.hidden = !expanded
@@ -72,33 +97,53 @@ async function initPopup(): Promise<void> {
       extIdInput.value = state.extensionId
       portInput.value = String(state.port)
       tokenInput.value = state.token
+      relayUrlInput.value = state.remoteRelayUrl
+      pairingCodeInput.value = state.remotePairingCode
+      applyModeUi(state.bridgeMode)
       fieldsInitialized = true
     }
 
+    const isRemote = state.bridgeMode === 'remote'
+    const isConfigured = isRemote
+      ? Boolean(normalizeRelayUrl(state.remoteRelayUrl) && parsePairingCode(state.remotePairingCode))
+      : Boolean(state.token)
+
     tabToggle.checked = state.tabEnabled
-    setupMeta.textContent =
-      state.connectionState === 'connected'
+    setupMeta.textContent = isRemote
+      ? state.connectionState === 'connected'
+        ? state.remoteReceiverOnline
+          ? 'Remote · OnAir online'
+          : 'Remote · waiting for OnAir'
+        : isConfigured
+          ? 'Remote · Edit'
+          : 'Remote · Setup needed'
+      : state.connectionState === 'connected'
         ? `Paired · :${state.port}`
         : state.token
           ? `:${state.port} · Edit`
           : 'Setup needed'
 
-    // Collapse setup once healthy unless user manually expanded it or there is an error/missing token
-    const needsSetup = !state.token || Boolean(state.lastError)
+    // Collapse setup once healthy unless user manually expanded it or there is an error/missing credentials
+    const needsSetup = !isConfigured || Boolean(state.lastError)
     if (setupExpandedUserChoice === null) {
       setSetupExpanded(needsSetup)
     }
 
     statusBadge.className = 'status-badge'
     if (state.connectionState === 'connected') {
-      statusBadge.classList.add('ok')
-      statusText.textContent = 'Connected'
+      if (isRemote && !state.remoteReceiverOnline) {
+        statusBadge.classList.add('warn')
+        statusText.textContent = 'Relay ready'
+      } else {
+        statusBadge.classList.add('ok')
+        statusText.textContent = 'Connected'
+      }
     } else if (state.connectionState === 'connecting') {
       statusBadge.classList.add('warn')
       statusText.textContent = 'Connecting…'
     } else if (state.connectionState === 'unconfigured') {
       statusBadge.classList.add('warn')
-      statusText.textContent = 'Needs token'
+      statusText.textContent = isRemote ? 'Needs pairing' : 'Needs token'
     } else {
       statusBadge.classList.add('err')
       statusText.textContent = state.lastError ? 'Disconnected' : 'OnAir offline'
@@ -169,10 +214,26 @@ async function initPopup(): Promise<void> {
     setSetupExpanded(next)
   })
 
+  modeLocalBtn.addEventListener('click', () => {
+    applyModeUi('local')
+    feedback.textContent = ''
+  })
+
+  modeRemoteBtn.addEventListener('click', () => {
+    applyModeUi('remote')
+    feedback.textContent = ''
+  })
+
   toggleTokenBtn.addEventListener('click', () => {
     const showing = tokenInput.type === 'text'
     tokenInput.type = showing ? 'password' : 'text'
     toggleTokenBtn.textContent = showing ? 'Show' : 'Hide'
+  })
+
+  togglePairingBtn.addEventListener('click', () => {
+    const showing = pairingCodeInput.type === 'text'
+    pairingCodeInput.type = showing ? 'password' : 'text'
+    togglePairingBtn.textContent = showing ? 'Show' : 'Hide'
   })
 
   tabToggle.addEventListener('change', () => {
@@ -211,6 +272,35 @@ async function initPopup(): Promise<void> {
   })
 
   saveBtn.addEventListener('click', () => {
+    if (draftMode === 'remote') {
+      const normalizedUrl = normalizeRelayUrl(relayUrlInput.value)
+      if (!normalizedUrl) {
+        feedback.textContent = 'Enter a valid Relay URL (https:// or wss://).'
+        return
+      }
+      const parsed = parsePairingCode(pairingCodeInput.value)
+      if (!parsed) {
+        feedback.textContent = 'Invalid Pairing Code (expected OA1.<room>.<secret>).'
+        return
+      }
+      relayUrlInput.value = normalizedUrl
+      pairingCodeInput.value = parsed.pairingCode
+      void chrome.storage.local
+        .set({
+          bridgeMode: 'remote',
+          remoteRelayUrl: normalizedUrl,
+          remotePairingCode: parsed.pairingCode
+        })
+        .then(() => chrome.runtime.sendMessage({ type: 'popup-reconnect' }))
+        .then(() => {
+          feedback.textContent = 'Saved. Connecting to Remote Room...'
+          return new Promise((r) => setTimeout(r, 300))
+        })
+        .then(() => refresh())
+        .catch(() => {})
+      return
+    }
+
     const parsedPort = Number.parseInt(portInput.value, 10)
     if (!Number.isInteger(parsedPort) || parsedPort < 1024 || parsedPort > 65535) {
       feedback.textContent = 'Port must be 1024–65535.'
@@ -219,7 +309,7 @@ async function initPopup(): Promise<void> {
     }
     const token = tokenInput.value.trim()
     void chrome.storage.local
-      .set({ bridgePort: parsedPort, bridgeToken: token })
+      .set({ bridgeMode: 'local', bridgePort: parsedPort, bridgeToken: token })
       .then(() => chrome.runtime.sendMessage({ type: 'popup-reconnect' }))
       .then(() => {
         feedback.textContent = token ? 'Saved. Connecting to OnAir...' : 'Saved (enter pairing token).'

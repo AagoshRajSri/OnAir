@@ -98,6 +98,15 @@ contextBridge.exposeInMainWorld('api', {
   bridgeTokenRegenerate: (): Promise<string> =>
     ipcRenderer.invoke(IPC.bridgeTokenRegenerate),
 
+  bridgeRemoteGenerate: (): Promise<{ remoteRoomId: string }> =>
+    ipcRenderer.invoke(IPC.bridgeRemoteGenerate),
+
+  bridgeRemoteCopy: (): Promise<boolean> =>
+    ipcRenderer.invoke(IPC.bridgeRemoteCopy),
+
+  bridgeRemoteClear: (): Promise<void> =>
+    ipcRenderer.invoke(IPC.bridgeRemoteClear),
+
   secretsSetKey: (provider: AIProviderId, apiKey: string): Promise<void> =>
     ipcRenderer.invoke(IPC.secretsSetKey, provider, apiKey),
 

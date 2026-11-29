@@ -5,9 +5,11 @@ import {
   type Session,
   type ThemeId,
   type ShortcutId,
+  type BridgeMode,
   type BridgeStatus,
   type AIProviderId
 } from '../../../shared/types'
+import { normalizeRelayUrl } from '../../../shared/relay-crypto'
 import { THEME_PRESETS } from '../lib/themes'
 import { ColorRow, CustomSelect } from './InDomControls'
 
@@ -210,6 +212,7 @@ export default function SettingsPanel({
   const [recordingId, setRecordingId] = useState<ShortcutId | null>(null)
   const [confirmClear, setConfirmClear] = useState(false)
   const [portDraft, setPortDraft] = useState(String(settings.bridgePort))
+  const [relayUrlDraft, setRelayUrlDraft] = useState(settings.remoteRelayUrl)
   const [apiKeyDraft, setApiKeyDraft] = useState('')
   const [hasKeyMap, setHasKeyMap] = useState<Partial<Record<AIProviderId, boolean>>>({})
   const [availableModels, setAvailableModels] = useState<string[]>([])
@@ -221,6 +224,10 @@ export default function SettingsPanel({
   useEffect(() => {
     setPortDraft(String(settings.bridgePort))
   }, [settings.bridgePort])
+
+  useEffect(() => {
+    setRelayUrlDraft(settings.remoteRelayUrl)
+  }, [settings.remoteRelayUrl])
 
   useEffect(() => {
     let cancelled = false
@@ -314,6 +321,24 @@ export default function SettingsPanel({
       return
     }
     if (parsed !== settings.bridgePort) onChange({ bridgePort: parsed })
+  }
+
+  const commitRelayUrl = (): void => {
+    const trimmed = relayUrlDraft.trim()
+    if (!trimmed) {
+      if (settings.remoteRelayUrl !== '') onChange({ remoteRelayUrl: '' })
+      return
+    }
+    const normalized = normalizeRelayUrl(trimmed)
+    if (!normalized) {
+      setRelayUrlDraft(settings.remoteRelayUrl)
+      showToast('Invalid Relay URL (use https:// or wss://).')
+      return
+    }
+    setRelayUrlDraft(normalized)
+    if (normalized !== settings.remoteRelayUrl) {
+      onChange({ remoteRelayUrl: normalized })
+    }
   }
 
   const handleShortcutKeyDown = (id: ShortcutId, e: React.KeyboardEvent): void => {
@@ -542,6 +567,9 @@ export default function SettingsPanel({
             bridgePort: _bp,
             bridgeToken: _bt,
             bridgeExtensionId: _be,
+            bridgeMode: _bm,
+            remoteRelayUrl: _rru,
+            remoteRoomId: _rri,
             bounds: _b,
             shortcuts: _sc,
             ...visualAndReadingDefaults
@@ -926,13 +954,37 @@ export default function SettingsPanel({
   )
 
   const renderBridge = (): ReactElement => {
-    const stateClass = bridgeStatus.state === 'listening' ? 'ok'
-      : bridgeStatus.state === 'error' ? 'err' : 'off'
-    const stateLabel = bridgeStatus.state === 'listening'
-      ? `Listening :${bridgeStatus.port}${bridgeStatus.connectedClients > 0 ? ` · ${bridgeStatus.connectedClients} active` : ''}`
-      : bridgeStatus.state === 'error'
-        ? bridgeStatus.error || 'Error'
-        : 'Stopped'
+    const isRemote = settings.bridgeMode === 'remote'
+    const remoteState = bridgeStatus.remoteState ?? 'stopped'
+    const remoteSenders = bridgeStatus.remoteSendersConnected ?? 0
+
+    const stateClass = isRemote
+      ? remoteState === 'connected'
+        ? 'ok'
+        : remoteState === 'error'
+          ? 'err'
+          : 'off'
+      : bridgeStatus.state === 'listening'
+        ? 'ok'
+        : bridgeStatus.state === 'error'
+          ? 'err'
+          : 'off'
+
+    const stateLabel = isRemote
+      ? remoteState === 'connected'
+        ? `Connected${remoteSenders > 0 ? ` · ${remoteSenders} sender${remoteSenders === 1 ? '' : 's'}` : ' · waiting for sender'}`
+        : remoteState === 'connecting'
+          ? 'Connecting to relay…'
+          : remoteState === 'reconnecting'
+            ? 'Reconnecting…'
+            : remoteState === 'error'
+              ? bridgeStatus.remoteError || 'Error'
+              : 'Stopped'
+      : bridgeStatus.state === 'listening'
+        ? `Listening :${bridgeStatus.port}${bridgeStatus.connectedClients > 0 ? ` · ${bridgeStatus.connectedClients} active` : ''}`
+        : bridgeStatus.state === 'error'
+          ? bridgeStatus.error || 'Error'
+          : 'Stopped'
 
     return (
       <>
@@ -947,29 +999,60 @@ export default function SettingsPanel({
         </div>
 
         <p className="sp-section-title">Configuration</p>
-        <Row label="Port (127.0.0.1)">
-          <input
-            type="number" className="sp-input" min={1024} max={65535}
-            autoComplete="off"
-            value={portDraft}
-            onChange={(e) => setPortDraft(e.target.value)}
-            onBlur={commitBridgePort}
-            onKeyDown={(e) => { if (e.key === 'Enter') { commitBridgePort(); (e.target as HTMLInputElement).blur() } }}
-            style={{ width: 88 }}
+        <Row label="Bridge Mode">
+          <CustomSelect
+            ariaLabel="Bridge mode"
+            value={settings.bridgeMode}
+            options={[
+              { value: 'local', label: 'Local (127.0.0.1)' },
+              { value: 'remote', label: 'Remote Room (E2EE)' }
+            ]}
+            onChange={(v) => onChange({ bridgeMode: v as BridgeMode })}
           />
         </Row>
 
-        <Row label="Chrome Extension ID">
-          <input
-            type="text" className="sp-input"
-            autoComplete="off"
-            spellCheck={false}
-            value={settings.bridgeExtensionId}
-            placeholder="Extension ID"
-            onChange={(e) => onChange({ bridgeExtensionId: e.target.value.trim() })}
-            style={{ width: 140 }}
-          />
-        </Row>
+        {!isRemote ? (
+          <>
+            <Row label="Port (127.0.0.1)">
+              <input
+                type="number" className="sp-input" min={1024} max={65535}
+                autoComplete="off"
+                value={portDraft}
+                onChange={(e) => setPortDraft(e.target.value)}
+                onBlur={commitBridgePort}
+                onKeyDown={(e) => { if (e.key === 'Enter') { commitBridgePort(); (e.target as HTMLInputElement).blur() } }}
+                style={{ width: 88 }}
+              />
+            </Row>
+
+            <Row label="Chrome Extension ID">
+              <input
+                type="text" className="sp-input"
+                autoComplete="off"
+                spellCheck={false}
+                value={settings.bridgeExtensionId}
+                placeholder="Extension ID"
+                onChange={(e) => onChange({ bridgeExtensionId: e.target.value.trim() })}
+                style={{ width: 140 }}
+              />
+            </Row>
+          </>
+        ) : (
+          <Row label="Relay Worker URL">
+            <input
+              type="text" className="sp-input"
+              autoComplete="off"
+              spellCheck={false}
+              value={relayUrlDraft}
+              placeholder="https://onair-relay.<you>.workers.dev"
+              onChange={(e) => setRelayUrlDraft(e.target.value)}
+              onBlur={commitRelayUrl}
+              onKeyDown={(e) => { if (e.key === 'Enter') { commitRelayUrl(); (e.target as HTMLInputElement).blur() } }}
+              style={{ width: 185, fontFamily: 'var(--ui-font-mono)', fontSize: 10 }}
+            />
+          </Row>
+        )}
+
         <Row
           label="Start fresh (new answers only)"
           hint="On: starts empty when opening OnAir or toggling mirroring, streaming only answers sent afterward. Off: immediately syncs the latest existing reply."
@@ -980,29 +1063,71 @@ export default function SettingsPanel({
           />
         </Row>
 
-        <p className="sp-section-title">Pairing Token</p>
-        <input
-          type="text" className="sp-input" readOnly
-          autoComplete="off"
-          spellCheck={false}
-          value={settings.bridgeToken}
-          aria-label="Pairing token"
-          onFocus={(e) => e.target.select()}
-          style={{ width: '100%', fontFamily: 'var(--ui-font-mono)', fontSize: 10, marginBottom: 6 }}
-        />
-        <div style={{ display: 'flex', gap: 5, marginBottom: 8 }}>
-          <button type="button" className="sp-btn" style={{ flex: 1 }}
-            onClick={async () => {
-              try { await navigator.clipboard.writeText(settings.bridgeToken); showToast('Token copied.') }
-              catch { showToast('Select token text to copy.') }
-            }}>Copy token</button>
-          <button type="button" className="sp-btn" style={{ flex: 1 }}
-            onClick={async () => { await window.api.bridgeTokenRegenerate(); showToast('Token regenerated.') }}>
-            Regenerate</button>
-        </div>
-        <p className="sp-hint">
-          Listens on 127.0.0.1 only. Each mirrored answer opens a new tab in OnAir; connections require matching Extension ID + token.
-        </p>
+        {!isRemote ? (
+          <>
+            <p className="sp-section-title">Pairing Token</p>
+            <input
+              type="text" className="sp-input" readOnly
+              autoComplete="off"
+              spellCheck={false}
+              value={settings.bridgeToken}
+              aria-label="Pairing token"
+              onFocus={(e) => e.target.select()}
+              style={{ width: '100%', fontFamily: 'var(--ui-font-mono)', fontSize: 10, marginBottom: 6 }}
+            />
+            <div style={{ display: 'flex', gap: 5, marginBottom: 8 }}>
+              <button type="button" className="sp-btn" style={{ flex: 1 }}
+                onClick={async () => {
+                  try { await navigator.clipboard.writeText(settings.bridgeToken); showToast('Token copied.') }
+                  catch { showToast('Select token text to copy.') }
+                }}>Copy token</button>
+              <button type="button" className="sp-btn" style={{ flex: 1 }}
+                onClick={async () => { await window.api.bridgeTokenRegenerate(); showToast('Token regenerated.') }}>
+                Regenerate</button>
+            </div>
+            <p className="sp-hint">
+              Listens on 127.0.0.1 only. Each mirrored answer opens a new tab in OnAir; connections require matching Extension ID + token.
+            </p>
+          </>
+        ) : (
+          <>
+            <p className="sp-section-title">Remote Room (E2EE)</p>
+            <input
+              type="text" className="sp-input" readOnly
+              autoComplete="off"
+              spellCheck={false}
+              value={settings.remoteRoomId || 'No room generated yet'}
+              aria-label="Remote room ID"
+              style={{ width: '100%', fontFamily: 'var(--ui-font-mono)', fontSize: 10, marginBottom: 6 }}
+            />
+            <div style={{ display: 'flex', gap: 5, marginBottom: 6 }}>
+              <button type="button" className="sp-btn" style={{ flex: 1 }}
+                onClick={async () => {
+                  try {
+                    await window.api.bridgeRemoteGenerate()
+                    showToast('New Remote Room generated.')
+                  } catch (err: unknown) {
+                    showToast((err as Error).message || 'Failed to generate room.')
+                  }
+                }}>Generate New Room</button>
+              <button type="button" className="sp-btn" style={{ flex: 1 }}
+                disabled={!settings.remoteRoomId}
+                onClick={async () => {
+                  const ok = await window.api.bridgeRemoteCopy()
+                  showToast(ok ? 'Pairing code copied to clipboard.' : 'Generate a room first.')
+                }}>Copy Pairing Code</button>
+            </div>
+            <button type="button" className="sp-btn" style={{ width: '100%', marginBottom: 8 }}
+              disabled={!settings.remoteRoomId}
+              onClick={async () => {
+                await window.api.bridgeRemoteClear()
+                showToast('Remote Room cleared.')
+              }}>Clear Room</button>
+            <p className="sp-hint">
+              End-to-end encrypted (AES-256-GCM). Only the public Room ID is stored in settings; the pairing secret stays encrypted in Windows DPAPI and is never sent to Cloudflare.
+            </p>
+          </>
+        )}
       </>
     )
   }

@@ -22,7 +22,9 @@ export interface SecretsStoreOptions {
   safeStorage: SafeStorageAdapter
 }
 
-type SecretsMap = Partial<Record<AIProviderId, string>>
+const REMOTE_PAIRING_SLOT = 'remotePairing' as const
+type SecretSlot = AIProviderId | typeof REMOTE_PAIRING_SLOT
+type SecretsMap = Partial<Record<SecretSlot, string>>
 
 function assertValidProvider(provider: string): asserts provider is AIProviderId {
   if (!VALID_PROVIDERS.has(provider as AIProviderId)) {
@@ -79,8 +81,12 @@ export class SecretsStore {
 
     const result: SecretsMap = {}
     for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-      if (VALID_PROVIDERS.has(k as AIProviderId) && typeof v === 'string' && v.length > 0) {
-        result[k as AIProviderId] = v
+      if (
+        (VALID_PROVIDERS.has(k as AIProviderId) || k === REMOTE_PAIRING_SLOT) &&
+        typeof v === 'string' &&
+        v.length > 0
+      ) {
+        result[k as SecretSlot] = v
       }
     }
     return result
@@ -149,6 +155,42 @@ export class SecretsStore {
       await this.writeMap(map)
     })
   }
+
+  async setRemotePairingCode(pairingCode: string): Promise<void> {
+    const trimmed = pairingCode.trim()
+    if (!trimmed) {
+      throw new Error('Remote pairing code cannot be empty')
+    }
+    return this.enqueue(async () => {
+      this.assertAvailable()
+      const map = await this.readMap()
+      map[REMOTE_PAIRING_SLOT] = trimmed
+      await this.writeMap(map)
+    })
+  }
+
+  async getRemotePairingCode(): Promise<string | null> {
+    return this.enqueue(async () => {
+      const map = await this.readMap()
+      return map[REMOTE_PAIRING_SLOT] ?? null
+    })
+  }
+
+  async hasRemotePairingCode(): Promise<boolean> {
+    return this.enqueue(async () => {
+      const map = await this.readMap()
+      return typeof map[REMOTE_PAIRING_SLOT] === 'string' && map[REMOTE_PAIRING_SLOT]!.length > 0
+    })
+  }
+
+  async deleteRemotePairingCode(): Promise<void> {
+    return this.enqueue(async () => {
+      const map = await this.readMap()
+      if (!(REMOTE_PAIRING_SLOT in map)) return
+      delete map[REMOTE_PAIRING_SLOT]
+      await this.writeMap(map)
+    })
+  }
 }
 
 export function createSecretsStore(options: SecretsStoreOptions): SecretsStore {
@@ -184,4 +226,23 @@ export function deleteSecretKey(provider: AIProviderId): Promise<void> {
  */
 export function getSecretKey(provider: AIProviderId): Promise<string | null> {
   return getDefaultStore().getKey(provider)
+}
+
+export function setRemotePairingCode(pairingCode: string): Promise<void> {
+  return getDefaultStore().setRemotePairingCode(pairingCode)
+}
+
+export function hasRemotePairingCode(): Promise<boolean> {
+  return getDefaultStore().hasRemotePairingCode()
+}
+
+export function deleteRemotePairingCode(): Promise<void> {
+  return getDefaultStore().deleteRemotePairingCode()
+}
+
+/**
+ * Main-process only remote pairing code accessor. Never expose directly over IPC/preload.
+ */
+export function getRemotePairingCode(): Promise<string | null> {
+  return getDefaultStore().getRemotePairingCode()
 }

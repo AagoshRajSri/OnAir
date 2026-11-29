@@ -367,6 +367,32 @@
         font-size: 11px;
       }
 
+      .mode-tabs {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 4px;
+        margin-bottom: 9px;
+      }
+
+      .mode-tab {
+        background: rgba(255, 255, 255, 0.04);
+        border: 1px solid var(--ui-border);
+        color: var(--ui-text-muted);
+        border-radius: 5px;
+        padding: 4px 6px;
+        font-family: var(--ui-font);
+        font-size: 10.5px;
+        font-weight: 500;
+        cursor: pointer;
+        transition: background var(--ui-transition), color var(--ui-transition), border-color var(--ui-transition);
+      }
+
+      .mode-tab.active {
+        color: var(--ui-blue);
+        background: var(--ui-blue-dim);
+        border-color: rgba(96, 165, 250, 0.35);
+      }
+
       .feedback {
         font-size: 10px;
         color: var(--ui-text-muted);
@@ -427,25 +453,51 @@
       </button>
 
       <div id="setup-body" class="setup-body">
-        <label class="field">
-          <span class="label">Extension ID (paste in OnAir Settings → Bridge)</span>
-          <div class="row" style="gap: 5px">
-            <input id="ext-id" type="text" class="mono" readonly />
-            <button id="copy-ext-id" type="button" class="btn">Copy</button>
-          </div>
-        </label>
+        <div class="mode-tabs" role="tablist" aria-label="Bridge mode">
+          <button id="mode-local-btn" type="button" class="mode-tab active" role="tab" aria-selected="true">
+            Local (127.0.0.1)
+          </button>
+          <button id="mode-remote-btn" type="button" class="mode-tab" role="tab" aria-selected="false">
+            Remote Room (E2EE)
+          </button>
+        </div>
 
-        <div class="row" style="align-items: flex-start; gap: 6px">
-          <label class="field" style="width: 82px; flex-shrink: 0">
-            <span class="label">Port</span>
-            <input id="port-input" type="number" min="1024" max="65535" class="mono" />
+        <div id="local-fields">
+          <label class="field">
+            <span class="label">Extension ID (paste in OnAir Settings → Bridge)</span>
+            <div class="row" style="gap: 5px">
+              <input id="ext-id" type="text" class="mono" readonly />
+              <button id="copy-ext-id" type="button" class="btn">Copy</button>
+            </div>
           </label>
 
-          <label class="field" style="flex: 1; min-width: 0">
-            <span class="label">Pairing Token</span>
+          <div class="row" style="align-items: flex-start; gap: 6px">
+            <label class="field" style="width: 82px; flex-shrink: 0">
+              <span class="label">Port</span>
+              <input id="port-input" type="number" min="1024" max="65535" class="mono" />
+            </label>
+
+            <label class="field" style="flex: 1; min-width: 0">
+              <span class="label">Pairing Token</span>
+              <div class="row" style="gap: 4px">
+                <input id="token-input" type="password" class="mono" placeholder="64-char hex token" />
+                <button id="toggle-token-btn" type="button" class="btn" title="Show / hide token">Show</button>
+              </div>
+            </label>
+          </div>
+        </div>
+
+        <div id="remote-fields" hidden>
+          <label class="field">
+            <span class="label">Relay Worker URL</span>
+            <input id="relay-url-input" type="text" class="mono" placeholder="https://onair-relay.<you>.workers.dev" />
+          </label>
+
+          <label class="field">
+            <span class="label">Pairing Code (OA1.…)</span>
             <div class="row" style="gap: 4px">
-              <input id="token-input" type="password" class="mono" placeholder="64-char hex token" />
-              <button id="toggle-token-btn" type="button" class="btn" title="Show / hide token">Show</button>
+              <input id="pairing-code-input" type="password" class="mono" placeholder="OA1.<roomId>.<secret>" />
+              <button id="toggle-pairing-btn" type="button" class="btn" title="Show / hide pairing code">Show</button>
             </div>
           </label>
         </div>

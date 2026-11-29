@@ -71,6 +71,9 @@ declare global {
       appQuit: () => void
       bridgeStatusGet: () => Promise<BridgeStatus>
       bridgeTokenRegenerate: () => Promise<string>
+      bridgeRemoteGenerate: () => Promise<{ remoteRoomId: string }>
+      bridgeRemoteCopy: () => Promise<boolean>
+      bridgeRemoteClear: () => Promise<void>
       secretsSetKey: (provider: AIProviderId, apiKey: string) => Promise<void>
       secretsHasKey: (provider: AIProviderId) => Promise<boolean>
       secretsDeleteKey: (provider: AIProviderId) => Promise<void>

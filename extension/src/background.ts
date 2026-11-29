@@ -1,7 +1,18 @@
 import type { ProviderId } from './providers/types'
+import {
+  buildRoomWsUrl,
+  decryptRelayEnvelope,
+  deriveRoomAesKey,
+  encryptRelayEnvelope,
+  isRelayWireEnvelope,
+  normalizeRelayUrl,
+  parsePairingCode,
+  type RelayPlaintextMessage
+} from '../../src/shared/relay-crypto'
 
 const DEFAULT_PORT = 47821
 const KEEPALIVE_INTERVAL_MS = 20_000
+const WAN_COALESCE_MS = 45
 const RECONNECT_MIN_MS = 2000
 const RECONNECT_MAX_MS = 15_000
 const ENABLED_TABS_KEY = 'enabledTabs'
@@ -10,9 +21,14 @@ const MENU_TOGGLE_ID = 'onair-toggle-mirror'
 const MENU_SELECTION_ID = 'onair-send-selection'
 const SUPPORTED_URL_PATTERNS = ['https://chatgpt.com/*', 'https://claude.ai/*']
 
+type BridgeMode = 'local' | 'remote'
+
 interface StorageConfig {
+  bridgeMode: BridgeMode
   bridgePort: number
   bridgeToken: string
+  remoteRelayUrl: string
+  remotePairingCode: string
   streamOnlyNew: boolean
 }
 
@@ -49,19 +65,42 @@ let connectionState: ConnectionState = 'unconfigured'
 let lastError: string | null = null
 let rejectedAuth = false
 let connectInitiatedByUser = false
-let activeConfig: StorageConfig = { bridgePort: DEFAULT_PORT, bridgeToken: '', streamOnlyNew: true }
+let activeConfig: StorageConfig = {
+  bridgeMode: 'local',
+  bridgePort: DEFAULT_PORT,
+  bridgeToken: '',
+  remoteRelayUrl: '',
+  remotePairingCode: '',
+  streamOnlyNew: true
+}
 let activeProvider: ProviderId | 'selection' = 'chatgpt'
 let keepaliveTimer: ReturnType<typeof setInterval> | null = null
 let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+let coalesceTimer: ReturnType<typeof setTimeout> | null = null
 let reconnectDelayMs = RECONNECT_MIN_MS
 let idleRetryCount = 0
 let pendingMessage: OutboundContentMessage | null = null
 let pendingIsManual = false
+let coalescedMessage: OutboundContentMessage | null = null
+let coalescedIsManual = false
 let menuRegisterSeq = 0
 let sentCount = 0
 let lastSentAt: number | null = null
 let manualResendSeq = 0
 const streamingTabs = new Set<number>()
+const senderSid = crypto.randomUUID()
+let remoteKey: CryptoKey | null = null
+let remoteRoomId = ''
+let remoteOutgoingSeq = 0
+let remoteReceiverOnline = false
+let lastRemoteIncomingSeq = -1
+
+function isActiveModeConfigured(cfg: StorageConfig = activeConfig): boolean {
+  if (cfg.bridgeMode === 'remote') {
+    return Boolean(normalizeRelayUrl(cfg.remoteRelayUrl) && parsePairingCode(cfg.remotePairingCode))
+  }
+  return Boolean(cfg.bridgeToken)
+}
 
 function providerFromUrl(url?: string): ProviderId | null {
   if (!url) return null
@@ -72,14 +111,20 @@ function providerFromUrl(url?: string): ProviderId | null {
 
 async function loadConfig(): Promise<StorageConfig> {
   const res = await chrome.storage.local.get({
+    bridgeMode: 'local',
     bridgePort: DEFAULT_PORT,
     bridgeToken: '',
+    remoteRelayUrl: '',
+    remotePairingCode: '',
     [STREAM_ONLY_NEW_KEY]: true
   })
   const port = Number(res.bridgePort)
   activeConfig = {
+    bridgeMode: res.bridgeMode === 'remote' ? 'remote' : 'local',
     bridgePort: Number.isInteger(port) && port >= 1024 && port <= 65535 ? port : DEFAULT_PORT,
     bridgeToken: typeof res.bridgeToken === 'string' ? res.bridgeToken.trim() : '',
+    remoteRelayUrl: typeof res.remoteRelayUrl === 'string' ? res.remoteRelayUrl.trim() : '',
+    remotePairingCode: typeof res.remotePairingCode === 'string' ? res.remotePairingCode.trim() : '',
     streamOnlyNew: res[STREAM_ONLY_NEW_KEY] !== false
   }
   return activeConfig
@@ -206,10 +251,20 @@ function clearTimers(): void {
     clearTimeout(reconnectTimer)
     reconnectTimer = null
   }
+  if (coalesceTimer) {
+    clearTimeout(coalesceTimer)
+    coalesceTimer = null
+  }
 }
 
 function disconnectSocket(): void {
   clearTimers()
+  coalescedMessage = null
+  coalescedIsManual = false
+  remoteKey = null
+  remoteRoomId = ''
+  remoteReceiverOnline = false
+  lastRemoteIncomingSeq = -1
   if (socket) {
     try {
       socket.onopen = null
@@ -222,12 +277,12 @@ function disconnectSocket(): void {
     }
     socket = null
   }
-  connectionState = activeConfig.bridgeToken ? 'disconnected' : 'unconfigured'
+  connectionState = isActiveModeConfigured() ? 'disconnected' : 'unconfigured'
   void updateActionBadge()
 }
 
 function scheduleReconnect(): void {
-  if (!activeConfig.bridgeToken || reconnectTimer || rejectedAuth) return
+  if (!isActiveModeConfigured() || reconnectTimer || rejectedAuth) return
   void hasAnyEnabledTab().then((anyEnabled) => {
     if (!anyEnabled && !pendingMessage) {
       if (idleRetryCount >= 2) return
@@ -235,7 +290,7 @@ function scheduleReconnect(): void {
     } else {
       idleRetryCount = 0
     }
-    if (reconnectTimer || !activeConfig.bridgeToken || rejectedAuth) return
+    if (reconnectTimer || !isActiveModeConfigured() || rejectedAuth) return
     const delay = reconnectDelayMs
     reconnectDelayMs = Math.min(RECONNECT_MAX_MS, reconnectDelayMs * 2)
     reconnectTimer = setTimeout(() => {
@@ -245,13 +300,56 @@ function scheduleReconnect(): void {
   })
 }
 
+async function sendRelayEncrypted(ws: WebSocket, payload: RelayPlaintextMessage): Promise<void> {
+  if (ws.readyState !== WebSocket.OPEN || !remoteKey || !remoteRoomId) {
+    throw new Error('Remote relay socket not ready')
+  }
+  remoteOutgoingSeq += 1
+  const envelope = await encryptRelayEnvelope({
+    key: remoteKey,
+    roomId: remoteRoomId,
+    role: 'sender',
+    sid: senderSid,
+    seq: remoteOutgoingSeq,
+    payload
+  })
+  if (ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(envelope))
+  }
+}
+
 async function connectWebSocket(): Promise<void> {
   await loadConfig()
-  if (!activeConfig.bridgeToken) {
-    disconnectSocket()
-    lastError = null
-    rejectedAuth = false
-    return
+  const isRemote = activeConfig.bridgeMode === 'remote'
+
+  let wsUrl = ''
+  if (isRemote) {
+    const normalizedUrl = normalizeRelayUrl(activeConfig.remoteRelayUrl)
+    const parsedCode = parsePairingCode(activeConfig.remotePairingCode)
+    if (!normalizedUrl || !parsedCode) {
+      disconnectSocket()
+      lastError = connectInitiatedByUser
+        ? !normalizedUrl
+          ? 'Enter a valid Relay Worker URL (https:// or wss://).'
+          : 'Enter a valid OA1 pairing code.'
+        : null
+      rejectedAuth = false
+      return
+    }
+    remoteKey = await deriveRoomAesKey(parsedCode.roomId, parsedCode.secretBytes)
+    remoteRoomId = parsedCode.roomId
+    remoteOutgoingSeq = 0
+    lastRemoteIncomingSeq = -1
+    remoteReceiverOnline = false
+    wsUrl = `${buildRoomWsUrl(normalizedUrl, parsedCode.roomId, 'sender')}&sid=${encodeURIComponent(senderSid)}`
+  } else {
+    if (!activeConfig.bridgeToken) {
+      disconnectSocket()
+      lastError = null
+      rejectedAuth = false
+      return
+    }
+    wsUrl = `ws://127.0.0.1:${activeConfig.bridgePort}`
   }
 
   if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
@@ -262,14 +360,13 @@ async function connectWebSocket(): Promise<void> {
   connectionState = 'connecting'
   void updateActionBadge()
 
-  const wsUrl = `ws://127.0.0.1:${activeConfig.bridgePort}`
   let ws: WebSocket
   try {
     ws = new WebSocket(wsUrl)
   } catch {
     connectionState = 'disconnected'
     if (connectInitiatedByUser) {
-      lastError = 'Invalid bridge URL or port.'
+      lastError = isRemote ? 'Invalid Relay URL.' : 'Invalid bridge URL or port.'
     }
     void updateActionBadge()
     return
@@ -284,6 +381,42 @@ async function connectWebSocket(): Promise<void> {
     rejectedAuth = false
     connectionState = 'connected'
     lastError = null
+
+    if (isRemote) {
+      void (async () => {
+        try {
+          await sendRelayEncrypted(ws, {
+            type: 'hello',
+            provider: activeProvider,
+            supportsConfig: true
+          })
+          if (pendingMessage && (!activeConfig.streamOnlyNew || pendingIsManual || !pendingMessage.final)) {
+            await sendRelayEncrypted(ws, pendingMessage)
+            sentCount += 1
+            lastSentAt = Date.now()
+          }
+        } catch {
+          /* ignore transient close */
+        }
+        pendingMessage = null
+        pendingIsManual = false
+        void updateActionBadge()
+      })()
+
+      keepaliveTimer = setInterval(() => {
+        if (ws.readyState !== WebSocket.OPEN) return
+        void hasAnyEnabledTab().then((anyEnabled) => {
+          if (anyEnabled && ws.readyState === WebSocket.OPEN) {
+            try {
+              ws.send('ping')
+            } catch {
+              /* ignore */
+            }
+          }
+        })
+      }, KEEPALIVE_INTERVAL_MS)
+      return
+    }
 
     try {
       ws.send(
@@ -323,26 +456,75 @@ async function connectWebSocket(): Promise<void> {
   }
 
   ws.onmessage = (event) => {
+    const rawStr = String(event.data)
+    if (rawStr === 'pong') return
+
+    let msg: Record<string, unknown>
     try {
-      const msg = JSON.parse(String(event.data)) as { type?: string; streamOnlyNew?: boolean }
-      if (msg.type === 'pong') return
-      if (msg.type === 'welcome' && typeof msg.streamOnlyNew === 'boolean') {
-        void applyStreamOnlyNewConfig(msg.streamOnlyNew, !msg.streamOnlyNew)
+      const parsed = JSON.parse(rawStr) as unknown
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return
+      msg = parsed as Record<string, unknown>
+    } catch {
+      return
+    }
+
+    if (isRemote) {
+      if (msg.type === 'relay-peer') {
+        remoteReceiverOnline = Boolean(msg.receiverOnline)
+        void updateActionBadge()
         return
       }
-      if (msg.type === 'config' && typeof msg.streamOnlyNew === 'boolean') {
-        const prev = activeConfig.streamOnlyNew
-        void applyStreamOnlyNewConfig(msg.streamOnlyNew, prev && !msg.streamOnlyNew)
+      if (msg.type === 'relay-auth-mismatch') {
+        if (!msg.sid || msg.sid === senderSid) {
+          rejectedAuth = true
+          lastError = 'Pairing code mismatch with OnAir desktop app.'
+          void updateActionBadge()
+        }
+        return
       }
-    } catch {
-      /* ignore */
+      if (isRelayWireEnvelope(msg) && remoteKey && remoteRoomId) {
+        if (msg.seq <= lastRemoteIncomingSeq) return
+        void decryptRelayEnvelope({
+          key: remoteKey,
+          roomId: remoteRoomId,
+          expectedRole: 'receiver',
+          envelope: msg
+        })
+          .then((plaintext) => {
+            lastRemoteIncomingSeq = msg.seq
+            if (plaintext.type === 'welcome' && typeof plaintext.streamOnlyNew === 'boolean') {
+              void applyStreamOnlyNewConfig(plaintext.streamOnlyNew, !plaintext.streamOnlyNew)
+              return
+            }
+            if (plaintext.type === 'config' && typeof plaintext.streamOnlyNew === 'boolean') {
+              const prev = activeConfig.streamOnlyNew
+              void applyStreamOnlyNewConfig(plaintext.streamOnlyNew, prev && !plaintext.streamOnlyNew)
+            }
+          })
+          .catch(() => {
+            /* ignore invalid frame */
+          })
+      }
+      return
+    }
+
+    if (msg.type === 'pong') return
+    if (msg.type === 'welcome' && typeof msg.streamOnlyNew === 'boolean') {
+      void applyStreamOnlyNewConfig(msg.streamOnlyNew, !msg.streamOnlyNew)
+      return
+    }
+    if (msg.type === 'config' && typeof msg.streamOnlyNew === 'boolean') {
+      const prev = activeConfig.streamOnlyNew
+      void applyStreamOnlyNewConfig(msg.streamOnlyNew, prev && !msg.streamOnlyNew)
     }
   }
 
   ws.onerror = () => {
     if (socket !== ws) return
     if (connectInitiatedByUser) {
-      lastError = 'Cannot reach OnAir on 127.0.0.1 (make sure OnAir desktop app is running)'
+      lastError = isRemote
+        ? 'Cannot reach Remote Relay Worker (check URL and internet connection)'
+        : 'Cannot reach OnAir on 127.0.0.1 (make sure OnAir desktop app is running)'
     }
   }
 
@@ -353,10 +535,12 @@ async function connectWebSocket(): Promise<void> {
       clearInterval(keepaliveTimer)
       keepaliveTimer = null
     }
-    connectionState = activeConfig.bridgeToken ? 'disconnected' : 'unconfigured'
+    connectionState = isActiveModeConfigured() ? 'disconnected' : 'unconfigured'
     if (event.code === 1008) {
       rejectedAuth = true
-      lastError = 'Rejected (check Extension ID & pairing token)'
+      lastError = isRemote
+        ? event.reason || 'Rejected by Remote Relay (room full or invalid room)'
+        : 'Rejected (check Extension ID & pairing token)'
     } else if (!connectInitiatedByUser) {
       lastError = null
     }
@@ -365,18 +549,14 @@ async function connectWebSocket(): Promise<void> {
   }
 }
 
-async function sendToBridge(payload: OutboundContentMessage, isManual = false): Promise<void> {
-  activeProvider = payload.provider
-  await loadConfig()
-  if (!activeConfig.bridgeToken) {
-    connectionState = 'unconfigured'
-    lastError = 'Missing pairing token'
-    return
-  }
-
+async function flushPayloadNow(payload: OutboundContentMessage, isManual: boolean): Promise<void> {
   if (socket && socket.readyState === WebSocket.OPEN) {
     try {
-      socket.send(JSON.stringify(payload))
+      if (activeConfig.bridgeMode === 'remote') {
+        await sendRelayEncrypted(socket, payload)
+      } else {
+        socket.send(JSON.stringify(payload))
+      }
       sentCount += 1
       lastSentAt = Date.now()
       return
@@ -394,6 +574,44 @@ async function sendToBridge(payload: OutboundContentMessage, isManual = false): 
   pendingIsManual = isManual
   rejectedAuth = false
   await connectWebSocket()
+}
+
+async function sendToBridge(payload: OutboundContentMessage, isManual = false): Promise<void> {
+  activeProvider = payload.provider
+  await loadConfig()
+  if (!isActiveModeConfigured()) {
+    connectionState = 'unconfigured'
+    lastError = activeConfig.bridgeMode === 'remote'
+      ? 'Missing Relay URL or pairing code'
+      : 'Missing pairing token'
+    return
+  }
+
+  if (activeConfig.bridgeMode === 'remote' && !isManual && !payload.final) {
+    coalescedMessage = payload
+    coalescedIsManual = false
+    if (!coalesceTimer) {
+      coalesceTimer = setTimeout(() => {
+        coalesceTimer = null
+        const next = coalescedMessage
+        const nextManual = coalescedIsManual
+        coalescedMessage = null
+        coalescedIsManual = false
+        if (next) {
+          void flushPayloadNow(next, nextManual)
+        }
+      }, WAN_COALESCE_MS)
+    }
+    return
+  }
+
+  if (coalesceTimer) {
+    clearTimeout(coalesceTimer)
+    coalesceTimer = null
+    coalescedMessage = null
+    coalescedIsManual = false
+  }
+  await flushPayloadNow(payload, isManual)
 }
 
 function registerContextMenus(): void {
@@ -469,7 +687,13 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName !== 'local') return
-  if (changes.bridgePort || changes.bridgeToken) {
+  if (
+    changes.bridgeMode ||
+    changes.bridgePort ||
+    changes.bridgeToken ||
+    changes.remoteRelayUrl ||
+    changes.remotePairingCode
+  ) {
     reconnectDelayMs = RECONNECT_MIN_MS
     rejectedAuth = false
     disconnectSocket()
@@ -558,7 +782,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const tabId = typeof message.tabId === 'number' ? message.tabId : undefined
     void (async () => {
       const cfg = await loadConfig()
-      if (cfg.bridgeToken && connectionState === 'disconnected' && !rejectedAuth) {
+      if (isActiveModeConfigured(cfg) && connectionState === 'disconnected' && !rejectedAuth) {
         void connectWebSocket()
       }
       const [tabEnabled, pingRes] = await Promise.all([
@@ -567,8 +791,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       ])
       sendResponse({
         extensionId: chrome.runtime.id,
+        bridgeMode: cfg.bridgeMode,
         port: cfg.bridgePort,
         token: cfg.bridgeToken,
+        remoteRelayUrl: cfg.remoteRelayUrl,
+        remotePairingCode: cfg.remotePairingCode,
+        remoteReceiverOnline,
         streamOnlyNew: cfg.streamOnlyNew,
         tabEnabled,
         contentAttached: Boolean(pingRes?.alive),

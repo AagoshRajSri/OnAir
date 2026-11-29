@@ -2,12 +2,12 @@ import { randomBytes, timingSafeEqual } from 'crypto'
 import type { IncomingMessage } from 'http'
 import { WebSocketServer, WebSocket, type RawData } from 'ws'
 import type { BridgeProvider, BridgeStatus, ContentIncomingPayload } from '../shared/types'
+import { BridgeContentIngestor, isPlainObject, isValidBridgeProvider } from './bridge-ingest'
 
 export const BRIDGE_HOST = '127.0.0.1' as const
 export const BRIDGE_CLOSE_POLICY_VIOLATION = 1008
 const HANDSHAKE_TIMEOUT_MS = 5000
 const MAX_PAYLOAD_BYTES = 10 * 1024 * 1024
-const MAX_TRACKED_IDS = 500
 
 export interface BridgeConfig {
   port: number
@@ -47,14 +47,6 @@ function rawDataToString(data: RawData): string {
   return data.toString('utf8')
 }
 
-function isPlainObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function isValidProvider(value: unknown): value is BridgeProvider {
-  return value === 'chatgpt' || value === 'claude' || value === 'selection'
-}
-
 export class BridgeServer {
   private wss: WebSocketServer | null = null
   private config: BridgeConfig
@@ -62,7 +54,7 @@ export class BridgeServer {
   private authenticatedSockets = new Set<WebSocket>()
   private configSubscribedSockets = new Set<WebSocket>()
   private allSockets = new Set<WebSocket>()
-  private lastSeqById = new Map<string, number>()
+  private readonly ingestor: BridgeContentIngestor
   private status: BridgeStatus
 
   constructor(config: BridgeConfig, hooks: BridgeHooks) {
@@ -73,6 +65,10 @@ export class BridgeServer {
       streamOnlyNew: config.streamOnlyNew !== false
     }
     this.hooks = hooks
+    this.ingestor = new BridgeContentIngestor({
+      onContent: hooks.onContent,
+      metricsEnabled: hooks.metricsEnabled
+    })
     this.status = {
       state: 'stopped',
       port: this.config.port,
@@ -287,7 +283,7 @@ export class BridgeServer {
         if (
           !isPlainObject(parsed) ||
           parsed.type !== 'hello' ||
-          !isValidProvider(parsed.provider) ||
+          !isValidBridgeProvider(parsed.provider) ||
           !constantTimeTokenEqual(parsed.token, this.config.token)
         ) {
           ws.close(BRIDGE_CLOSE_POLICY_VIOLATION, 'Invalid handshake')
@@ -329,7 +325,7 @@ export class BridgeServer {
       }
 
       if (parsed.type === 'content') {
-        this.handleContentMessage(parsed, provider)
+        this.ingestor.ingest(parsed, provider)
       }
     })
 
@@ -347,39 +343,6 @@ export class BridgeServer {
           connectedClients: this.authenticatedSockets.size
         })
       }
-    })
-  }
-
-  private handleContentMessage(msg: Record<string, unknown>, provider: BridgeProvider): void {
-    const { id, seq, text, final, sentAt, provider: msgProvider } = msg
-
-    if (typeof id !== 'string' || id.trim().length === 0) return
-    if (typeof seq !== 'number' || !Number.isInteger(seq) || seq < 0) return
-    if (typeof text !== 'string') return
-    if (typeof final !== 'boolean') return
-    if (sentAt !== undefined && (typeof sentAt !== 'number' || !Number.isFinite(sentAt))) return
-    const resolvedProvider = isValidProvider(msgProvider) ? msgProvider : provider
-
-    const prevSeq = this.lastSeqById.get(id) ?? -1
-    if (seq <= prevSeq) return
-
-    this.lastSeqById.set(id, seq)
-    if (this.lastSeqById.size > MAX_TRACKED_IDS) {
-      const oldestKey = this.lastSeqById.keys().next().value
-      if (oldestKey !== undefined) {
-        this.lastSeqById.delete(oldestKey)
-      }
-    }
-
-    const cleanText = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replaceAll('\0', '')
-    this.hooks.onContent({
-      text: cleanText,
-      source: 'bridge',
-      bridgeId: id,
-      provider: resolvedProvider,
-      final,
-      sentAt: performance.timeOrigin + performance.now(),
-      bridgeSentAt: this.hooks.metricsEnabled && typeof sentAt === 'number' ? sentAt : undefined
     })
   }
 }
