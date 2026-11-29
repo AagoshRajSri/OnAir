@@ -61,6 +61,10 @@ export class RelayClient {
   private outgoingSeq = 0
   private lastWireSeqBySid = new Map<string, number>()
   private lastProviderBySid = new Map<string, BridgeProvider>()
+  private handshakeTimer: ReturnType<typeof setTimeout> | null = null
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null
+  private pongTimer: ReturnType<typeof setTimeout> | null = null
+  private lastPongAt = 0
   private status: RelayClientStatus = {
     remoteState: 'stopped',
     remoteError: null,
@@ -94,7 +98,23 @@ export class RelayClient {
     }
   }
 
+  private clearHeartbeatTimers(): void {
+    if (this.handshakeTimer) {
+      clearTimeout(this.handshakeTimer)
+      this.handshakeTimer = null
+    }
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer)
+      this.heartbeatTimer = null
+    }
+    if (this.pongTimer) {
+      clearTimeout(this.pongTimer)
+      this.pongTimer = null
+    }
+  }
+
   private teardownSocket(): void {
+    this.clearHeartbeatTimers()
     const ws = this.socket
     this.socket = null
     if (ws) {
@@ -181,15 +201,83 @@ export class RelayClient {
     const ws = new WebSocket(wsUrl)
     this.socket = ws
 
+    // 10s handshake timeout
+    this.handshakeTimer = setTimeout(() => {
+      this.handshakeTimer = null
+      if (this.socket === ws && ws.readyState !== WebSocket.OPEN) {
+        try {
+          ws.removeAllListeners()
+          ws.terminate()
+        } catch {
+          /* ignore */
+        }
+        this.socket = null
+        this.clearHeartbeatTimers()
+        if (!this.stopped) {
+          const delay = this.reconnectDelayMs
+          this.reconnectDelayMs = Math.min(RECONNECT_MAX_MS, this.reconnectDelayMs * 2)
+          this.emitStatus({
+            remoteState: 'reconnecting',
+            remoteError: 'Connection timed out',
+            remoteRoomId: roomId,
+            remoteSendersConnected: 0
+          })
+          this.reconnectTimer = setTimeout(() => {
+            this.reconnectTimer = null
+            this.connectSocket(normalizedRelayUrl, roomId)
+          }, delay)
+          this.reconnectTimer?.unref?.()
+        }
+      }
+    }, 10_000)
+    this.handshakeTimer.unref?.()
+
     ws.on('open', () => {
       if (this.socket !== ws || this.stopped) return
+      if (this.handshakeTimer) {
+        clearTimeout(this.handshakeTimer)
+        this.handshakeTimer = null
+      }
       this.reconnectDelayMs = RECONNECT_MIN_MS
+      this.lastPongAt = Date.now()
       this.emitStatus({
         remoteState: 'connected',
         remoteError: null,
         remoteRoomId: roomId,
         remoteSendersConnected: this.status.remoteSendersConnected
       })
+
+      // 25s heartbeat — plain text 'ping' answered at Cloudflare edge without waking the DO
+      this.heartbeatTimer = setInterval(() => {
+        if (ws.readyState !== WebSocket.OPEN) return
+        if (this.lastPongAt > 0 && Date.now() - this.lastPongAt > 40_000) {
+          try {
+            ws.terminate()
+          } catch {
+            /* ignore */
+          }
+          return
+        }
+        try {
+          ws.send('ping')
+        } catch {
+          /* ignore */
+        }
+        if (this.pongTimer) clearTimeout(this.pongTimer)
+        // 10s pong timeout
+        this.pongTimer = setTimeout(() => {
+          this.pongTimer = null
+          if (this.socket === ws) {
+            try {
+              ws.terminate()
+            } catch {
+              /* ignore */
+            }
+          }
+        }, 10_000)
+        this.pongTimer?.unref?.()
+      }, 25_000)
+      this.heartbeatTimer?.unref?.()
     })
 
     ws.on('message', (rawData) => {
@@ -208,6 +296,7 @@ export class RelayClient {
     ws.on('close', (code, reasonBuf) => {
       if (this.socket !== ws) return
       this.socket = null
+      this.clearHeartbeatTimers()
       if (this.stopped) return
 
       const reason = reasonBuf.toString('utf8')
@@ -257,7 +346,14 @@ export class RelayClient {
   }
 
   private async handleMessage(ws: WebSocket, rawStr: string): Promise<void> {
-    if (rawStr === 'pong') return
+    if (rawStr === 'pong') {
+      this.lastPongAt = Date.now()
+      if (this.pongTimer) {
+        clearTimeout(this.pongTimer)
+        this.pongTimer = null
+      }
+      return
+    }
 
     let parsed: unknown
     try {
@@ -380,6 +476,7 @@ export class RelayClient {
   async stop(): Promise<void> {
     this.stopped = true
     this.clearReconnectTimer()
+    this.clearHeartbeatTimers()
     this.teardownSocket()
     this.activeKey = null
     this.activeRoomId = ''

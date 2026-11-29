@@ -19,6 +19,7 @@ interface ToolbarProps {
   locked: boolean
   isEditing: boolean
   readingMode: ReadingMode
+  overlay?: boolean
   onCycleMode: () => void
   onTogglePrompt: () => void
   onOpenFile: () => void
@@ -43,6 +44,7 @@ export default function Toolbar({
   locked,
   isEditing,
   readingMode,
+  overlay = false,
   onCycleMode,
   onTogglePrompt,
   onOpenFile,
@@ -96,7 +98,7 @@ export default function Toolbar({
   const scrollClassName = `tb-scroll-actions${scrollEdges.left ? ' can-scroll-left' : ''}${scrollEdges.right ? ' can-scroll-right' : ''}`
 
   return (
-    <div className="toolbar">
+    <div className={`toolbar${overlay ? ' toolbar-overlay' : ''}`}>
       <div
         ref={scrollRef}
         className={scrollClassName}

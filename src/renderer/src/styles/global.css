@@ -261,6 +261,14 @@ body,
   animation: toolbar-slide-in var(--ui-transition);
 }
 
+.toolbar.toolbar-overlay {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 60;
+}
+
 .tb-scroll-actions {
   -webkit-app-region: no-drag;
   flex: 1 1 0%;

@@ -1,5 +1,6 @@
 import { app, nativeTheme } from 'electron'
 import {
+  clearBoundsTimer,
   createReaderWindow,
   getMainWindow,
   showReaderWindow,
@@ -8,7 +9,7 @@ import {
 import { registerShortcuts, unregisterAll } from './shortcuts'
 import { setupIpc } from './ipc'
 import { loadSettings, pruneSessions } from './storage'
-import { startClipboardWatcher } from './clipboard'
+import { startClipboardWatcher, stopClipboardWatcher } from './clipboard'
 import { startBridgeForSettings, stopAllBridges } from './bridge-runtime'
 import { abortAiStream } from './ai/client'
 import { IPC } from '../shared/types'
@@ -69,9 +70,25 @@ if (!app.requestSingleInstanceLock()) {
     if (process.platform !== 'darwin') app.quit()
   })
 
-  app.on('will-quit', () => {
+  let isQuitting = false
+  app.on('before-quit', (e) => {
+    if (isQuitting) return
+    isQuitting = true
+    e.preventDefault()
     unregisterAll()
     abortAiStream()
-    void stopAllBridges()
+    stopClipboardWatcher()
+    clearBoundsTimer()
+    let quitTimer: ReturnType<typeof setTimeout> | null = null
+    void Promise.race([
+      stopAllBridges(),
+      new Promise<void>((resolve) => {
+        quitTimer = setTimeout(resolve, 1500)
+        quitTimer.unref?.()
+      })
+    ]).finally(() => {
+      if (quitTimer) clearTimeout(quitTimer)
+      app.exit(0)
+    })
   })
 }

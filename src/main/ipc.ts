@@ -83,6 +83,7 @@ export function setupIpc(): void {
           relayUrl: updated.remoteRelayUrl,
           streamOnlyNew: updated.bridgeStreamOnlyNew
         })
+        emitCombinedBridgeStatus('remote')
       }
     } else if (
       patch.bridgePort !== undefined ||

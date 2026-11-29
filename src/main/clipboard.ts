@@ -97,6 +97,7 @@ let lastClipboard = ''
         }
       })()
     }, 500)
+    watchInterval.unref?.()
   }
 
   export function stopClipboardWatcher(): void {

@@ -387,11 +387,20 @@ export function setWindowIgnoreMouse(ignore: boolean): void {
   }
 }
 
+export function clearBoundsTimer(): void {
+  if (boundsTimer) {
+    clearTimeout(boundsTimer)
+    boundsTimer = null
+  }
+}
+
 function scheduleBoundsPersist(): void {
   if (boundsTimer) clearTimeout(boundsTimer)
   boundsTimer = setTimeout(() => {
+    boundsTimer = null
     persistCurrentBounds()
   }, 300)
+  boundsTimer.unref?.()
 }
 
 function applyWorkAreaClampedSize(win: BrowserWindow, width: number, height: number): Rectangle {

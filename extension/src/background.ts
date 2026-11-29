@@ -65,6 +65,8 @@ let connectionState: ConnectionState = 'unconfigured'
 let lastError: string | null = null
 let rejectedAuth = false
 let connectInitiatedByUser = false
+let lastPongAt = 0
+let connectTimeoutTimer: ReturnType<typeof setTimeout> | null = null
 let activeConfig: StorageConfig = {
   bridgeMode: 'local',
   bridgePort: DEFAULT_PORT,
@@ -255,6 +257,10 @@ function clearTimers(): void {
     clearTimeout(coalesceTimer)
     coalesceTimer = null
   }
+  if (connectTimeoutTimer) {
+    clearTimeout(connectTimeoutTimer)
+    connectTimeoutTimer = null
+  }
 }
 
 function disconnectSocket(): void {
@@ -353,6 +359,12 @@ async function connectWebSocket(): Promise<void> {
   }
 
   if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
+    // Check for zombie: OPEN but no pong for >35s
+    if (socket.readyState === WebSocket.OPEN && lastPongAt > 0 && Date.now() - lastPongAt > 35_000) {
+      disconnectSocket()
+      scheduleReconnect()
+      return
+    }
     return
   }
 
@@ -373,8 +385,24 @@ async function connectWebSocket(): Promise<void> {
   }
   socket = ws
 
+  // 10s handshake timeout — if still CONNECTING after 10s treat as stale
+  connectTimeoutTimer = setTimeout(() => {
+    connectTimeoutTimer = null
+    if (socket === ws && ws.readyState === WebSocket.CONNECTING) {
+      ws.close()
+      connectionState = 'disconnected'
+      void updateActionBadge()
+      scheduleReconnect()
+    }
+  }, 10_000)
+
   ws.onopen = () => {
     if (socket !== ws) return
+    if (connectTimeoutTimer) {
+      clearTimeout(connectTimeoutTimer)
+      connectTimeoutTimer = null
+    }
+    lastPongAt = Date.now() // treat open as first pong baseline
     reconnectDelayMs = RECONNECT_MIN_MS
     idleRetryCount = 0
     connectInitiatedByUser = false
@@ -405,15 +433,17 @@ async function connectWebSocket(): Promise<void> {
 
       keepaliveTimer = setInterval(() => {
         if (ws.readyState !== WebSocket.OPEN) return
-        void hasAnyEnabledTab().then((anyEnabled) => {
-          if (anyEnabled && ws.readyState === WebSocket.OPEN) {
-            try {
-              ws.send('ping')
-            } catch {
-              /* ignore */
-            }
-          }
-        })
+        // Pong liveness check: if no pong for >35s after first pong, treat as zombie
+        if (lastPongAt > 0 && Date.now() - lastPongAt > 35_000) {
+          disconnectSocket()
+          scheduleReconnect()
+          return
+        }
+        try {
+          ws.send('ping')
+        } catch {
+          /* ignore */
+        }
       }, KEEPALIVE_INTERVAL_MS)
       return
     }
@@ -457,7 +487,10 @@ async function connectWebSocket(): Promise<void> {
 
   ws.onmessage = (event) => {
     const rawStr = String(event.data)
-    if (rawStr === 'pong') return
+    if (rawStr === 'pong') {
+      lastPongAt = Date.now()
+      return
+    }
 
     let msg: Record<string, unknown>
     try {
@@ -645,12 +678,23 @@ function registerContextMenus(): void {
 
 chrome.runtime.onInstalled.addListener(() => {
   registerContextMenus()
+  chrome.alarms.create('onair-keepalive', { periodInMinutes: 1 })
   void connectWebSocket()
 })
 
 chrome.runtime.onStartup.addListener(() => {
   registerContextMenus()
+  chrome.alarms.create('onair-keepalive', { periodInMinutes: 1 })
   void connectWebSocket()
+})
+
+// MV3 alarm: wakes the service worker every minute to restore stale connections
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name !== 'onair-keepalive') return
+  idleRetryCount = 0
+  if (!socket || socket.readyState > WebSocket.OPEN) {
+    void connectWebSocket()
+  }
 })
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
@@ -740,6 +784,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === 'content' || message.type === 'bridge-content') {
+    idleRetryCount = 0  // content arriving means user is active — reset backoff
     const tabId = sender.tab?.id
     const detectedProvider = providerFromUrl(sender.tab?.url)
     const provider =
