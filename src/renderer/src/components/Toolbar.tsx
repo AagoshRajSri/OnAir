@@ -105,12 +105,12 @@ export default function Toolbar({
         onScroll={syncScrollEdges}
         onWheel={handleWheel}
       >
-        <button onClick={onOpenFile} aria-label="Open file" data-tooltip="Open file  Ctrl+O (Drop stays hidden)">
+        <button onClick={onOpenFile} aria-label="Open file" data-tooltip="Open">
           <IconFolder />
           <span className="tb-label">Open</span>
         </button>
 
-        <button onClick={onImportClipboard} aria-label="Import clipboard" data-tooltip="Import clipboard  Ctrl+Alt+V">
+        <button onClick={onImportClipboard} aria-label="Import clipboard" data-tooltip="Paste">
           <IconClipboard />
           <span className="tb-label">Paste</span>
         </button>
@@ -119,13 +119,13 @@ export default function Toolbar({
           onClick={onEdit}
           className={isEditing ? 'active-edit' : ''}
           aria-label={isEditing ? 'Done editing' : 'Edit text'}
-          data-tooltip={isEditing ? 'Finish editing  Ctrl+E' : 'Edit text  Ctrl+E'}
+          data-tooltip="Edit"
         >
           <IconEdit />
           <span className="tb-label">{isEditing ? 'Done' : 'Edit'}</span>
         </button>
 
-        <button onClick={onTogglePrompt} aria-label="Quick AI prompt" data-tooltip="Quick AI prompt  Ctrl+Alt+P">
+        <button onClick={onTogglePrompt} aria-label="Quick AI prompt" data-tooltip="AI">
           <IconSparkles />
           <span className="tb-label">AI</span>
         </button>
@@ -136,7 +136,7 @@ export default function Toolbar({
           onClick={onCycleMode}
           className={readingMode !== 'flow' ? 'active-mode' : ''}
           aria-label="Cycle reading mode"
-          data-tooltip="Cycle reading mode: Flow / RSVP / Bionic  Ctrl+Alt+M"
+          data-tooltip={MODE_LABELS[readingMode]}
         >
           <IconMode mode={readingMode} />
           <span className="tb-label">{MODE_LABELS[readingMode]}</span>
@@ -144,7 +144,7 @@ export default function Toolbar({
 
         <button
           onClick={onSnapTopCenter}
-          data-tooltip="Snap to default location & size"
+          data-tooltip="Snap"
           aria-label="Snap to default location and size"
         >
           <IconTopCenter />
@@ -155,7 +155,7 @@ export default function Toolbar({
           onClick={onToggleLock}
           className={locked ? 'active-lock' : ''}
           aria-label={locked ? 'Unlock from screen' : 'Lock on screen'}
-          data-tooltip={locked ? 'Unlock from screen  Ctrl+Alt+L' : 'Lock on screen  Ctrl+Alt+L'}
+          data-tooltip="Lock"
         >
           <IconLock locked={locked} />
           <span className="tb-label">{locked ? 'Locked' : 'Lock'}</span>
@@ -163,22 +163,22 @@ export default function Toolbar({
 
         <div className="tb-sep" />
 
-        <button onClick={onSettings} aria-label="Settings" data-tooltip="Settings  Ctrl+Alt+S">
+        <button onClick={onSettings} aria-label="Settings" data-tooltip="Settings">
           <IconSettings />
           <span className="tb-label">Settings</span>
         </button>
 
-        <button onClick={onHide} aria-label="Hide window" data-tooltip="Hide window  Ctrl+Alt+R">
+        <button onClick={onHide} aria-label="Hide window" data-tooltip="Hide">
           <IconEye />
           <span className="tb-label">Hide</span>
         </button>
       </div>
 
       <div className="tb-win-controls">
-        <button type="button" className="tb-win-btn" onClick={onMinimize} data-tooltip="Hide / Minimize" aria-label="Minimize window">
+        <button type="button" className="tb-win-btn" onClick={onMinimize} data-tooltip="Min" aria-label="Minimize window">
           <IconMinimize size={12} />
         </button>
-        <button type="button" className="tb-win-btn" onClick={onToggleMaximize} data-tooltip="Maximize / Restore" aria-label="Maximize or restore window">
+        <button type="button" className="tb-win-btn" onClick={onToggleMaximize} data-tooltip="Max" aria-label="Maximize or restore window">
           <IconMaximize size={12} />
         </button>
         <button type="button" className="tb-win-btn tb-win-close" onClick={onClose} data-tooltip="Close" aria-label="Close window">

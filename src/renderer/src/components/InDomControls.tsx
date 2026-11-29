@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactElement } from 'react'
+import { createPortal } from 'react-dom'
 
 export interface SelectOption {
   value: string
@@ -46,7 +47,7 @@ export function CustomSelect({
     const spaceAbove = triggerRect.top - boundary.top - pad
     const openUp = spaceBelow < 110 && spaceAbove > spaceBelow
     const maxHeight = Math.max(60, Math.min(180, openUp ? spaceAbove : spaceBelow))
-    const width = Math.min(Math.max(triggerRect.width, 130), Math.max(100, boundary.width - pad * 2))
+    const width = Math.min(triggerRect.width, Math.max(80, boundary.width - pad * 2))
     const left = Math.max(
       boundary.left + pad,
       Math.min(triggerRect.left, boundary.right - width - pad)
@@ -111,26 +112,28 @@ export function CustomSelect({
           ▾
         </span>
       </button>
-      {open && (
-        <div ref={listRef} className="sp-cselect-menu" role="listbox" style={menuStyle}>
-          {options.map((opt) => (
-            <button
-              key={opt.value}
-              type="button"
-              role="option"
-              aria-selected={opt.value === value}
-              className={`sp-cselect-opt${opt.value === value ? ' active' : ''}`}
-              onClick={() => {
-                onChange(opt.value)
-                setOpen(false)
-              }}
-            >
-              <span>{opt.label}</span>
-              {opt.value === value && <span className="sp-cselect-check">✓</span>}
-            </button>
-          ))}
-        </div>
-      )}
+      {open &&
+        createPortal(
+          <div ref={listRef} className="sp-cselect-menu" role="listbox" style={menuStyle}>
+            {options.map((opt) => (
+              <button
+                key={opt.value}
+                type="button"
+                role="option"
+                aria-selected={opt.value === value}
+                className={`sp-cselect-opt${opt.value === value ? ' active' : ''}`}
+                onClick={() => {
+                  onChange(opt.value)
+                  setOpen(false)
+                }}
+              >
+                <span>{opt.label}</span>
+                {opt.value === value && <span className="sp-cselect-check">✓</span>}
+              </button>
+            ))}
+          </div>,
+          document.body
+        )}
     </div>
   )
 }

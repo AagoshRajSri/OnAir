@@ -24,7 +24,7 @@
     "service_worker": "background.js",
     "type": "module"
   },
-  "permissions": ["contextMenus", "storage"],
+  "permissions": ["contextMenus", "storage", "alarms"],
   "host_permissions": [
     "https://chatgpt.com/*",
     "https://claude.ai/*"

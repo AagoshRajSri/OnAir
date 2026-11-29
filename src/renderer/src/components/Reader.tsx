@@ -264,10 +264,16 @@ export default function Reader({
     }
 
     if (textChangedInPlace) {
-      if (containerRef.current && !scrollerRef.current.isRunning()) {
+      if (
+        containerRef.current &&
+        !scrollerRef.current.isRunning() &&
+        Math.abs(containerRef.current.scrollTop - savedScrollTopRef.current) > 1
+      ) {
         containerRef.current.scrollTop = savedScrollTopRef.current
       }
-      updateScrollTelemetry()
+      if (!isStreamingRef.current) {
+        updateScrollTelemetry()
+      }
       return
     }
 
@@ -555,6 +561,7 @@ export default function Reader({
       <RsvpView
         text={displayText}
         sessionId={currentSession?.id ?? null}
+        isStreaming={isStreaming}
         wpm={settings.rsvpWpm}
         baseFontSize={settings.fontSize}
         responsiveScale={settings.responsiveScale}

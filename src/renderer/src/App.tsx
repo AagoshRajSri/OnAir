@@ -1361,6 +1361,7 @@ export default function App(): ReactElement {
           locked={settings.locked}
           isEditing={isEditing}
           readingMode={settings.readingMode}
+          overlay={settings.toolbarMode === 'hover'}
           onCycleMode={handleCycleMode}
           onTogglePrompt={() => {
             if (isEditing) exitEditMode()
@@ -1676,7 +1677,7 @@ export default function App(): ReactElement {
               <button
                 type="button"
                 className="ext-dock-btn"
-                data-tooltip="Maximize / Enlarge"
+                data-tooltip="Max"
                 aria-label="Maximize window"
                 onClick={() => window.api.windowApply({ toggleMaximize: true })}
               >
@@ -1685,7 +1686,7 @@ export default function App(): ReactElement {
               <button
                 type="button"
                 className="ext-dock-btn"
-                data-tooltip="Snap to default location & size"
+                data-tooltip="Snap"
                 aria-label="Snap to default location and size"
                 onClick={() => window.api.windowApply({ snapTopCenter: true })}
               >
@@ -1694,7 +1695,7 @@ export default function App(): ReactElement {
               <button
                 type="button"
                 className="ext-dock-btn"
-                data-tooltip="Settings  Ctrl+Alt+S"
+                data-tooltip="Settings"
                 aria-label="Settings"
                 onClick={() => setShowSettings(true)}
               >
@@ -1703,26 +1704,17 @@ export default function App(): ReactElement {
               <button
                 type="button"
                 className={`ext-dock-btn${settings.locked ? ' active-lock' : ''}`}
-                data-tooltip={settings.locked ? 'Unlock from screen  Ctrl+Alt+L' : 'Lock on screen  Ctrl+Alt+L'}
+                data-tooltip="Lock"
                 aria-label="Toggle lock"
                 onClick={handleToggleLock}
               >
                 <IconLock locked={settings.locked} size={14} />
               </button>
-              <button
-                type="button"
-                className="ext-dock-btn close"
-                data-tooltip="Close"
-                aria-label="Close window"
-                onClick={() => window.api.windowApply({ close: true })}
-              >
-                <IconClose size={14} />
-              </button>
               <div className="ext-dock-sep" />
               <button
                 type="button"
                 className="ext-dock-btn"
-                data-tooltip="Open file  Ctrl+O"
+                data-tooltip="Open"
                 aria-label="Open file"
                 onClick={handleOpenFile}
               >
@@ -1731,7 +1723,7 @@ export default function App(): ReactElement {
               <button
                 type="button"
                 className="ext-dock-btn"
-                data-tooltip="Import clipboard  Ctrl+Alt+V"
+                data-tooltip="Paste"
                 aria-label="Import clipboard"
                 onClick={() => window.api.clipboardImport()}
               >
@@ -1740,7 +1732,7 @@ export default function App(): ReactElement {
               <button
                 type="button"
                 className={`ext-dock-btn${isEditing ? ' active-edit' : ''}`}
-                data-tooltip={isEditing ? 'Finish editing  Ctrl+E' : 'Edit text  Ctrl+E'}
+                data-tooltip="Edit"
                 aria-label={isEditing ? 'Done editing' : 'Edit text'}
                 onClick={toggleEditMode}
               >
@@ -1749,7 +1741,7 @@ export default function App(): ReactElement {
               <button
                 type="button"
                 className="ext-dock-btn"
-                data-tooltip="Quick AI prompt  Ctrl+Alt+P"
+                data-tooltip="AI"
                 aria-label="Quick AI prompt"
                 onClick={() => {
                   if (isEditing) exitEditMode()
@@ -1761,7 +1753,13 @@ export default function App(): ReactElement {
               <button
                 type="button"
                 className={`ext-dock-btn${settings.readingMode !== 'flow' ? ' active-mode' : ''}`}
-                data-tooltip="Cycle reading mode  Ctrl+Alt+M"
+                data-tooltip={
+                  settings.readingMode === 'rsvp'
+                    ? 'RSVP'
+                    : settings.readingMode === 'bionic'
+                      ? 'Bionic'
+                      : 'Flow'
+                }
                 aria-label="Cycle reading mode"
                 onClick={handleCycleMode}
               >
@@ -1770,11 +1768,20 @@ export default function App(): ReactElement {
               <button
                 type="button"
                 className="ext-dock-btn"
-                data-tooltip="Hide window  Ctrl+Alt+R"
+                data-tooltip="Hide"
                 aria-label="Hide window"
                 onClick={() => window.api.windowApply({ hidden: true })}
               >
                 <IconEye size={14} />
+              </button>
+              <button
+                type="button"
+                className="ext-dock-btn close"
+                data-tooltip="Close"
+                aria-label="Close window"
+                onClick={() => window.api.windowApply({ close: true })}
+              >
+                <IconClose size={14} />
               </button>
             </div>
           </div>

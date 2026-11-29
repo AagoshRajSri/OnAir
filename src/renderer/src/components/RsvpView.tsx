@@ -18,6 +18,7 @@ import {
 interface RsvpViewProps {
   text: string
   sessionId: string | null
+  isStreaming?: boolean
   wpm: number
   baseFontSize: number
   responsiveScale: boolean
@@ -38,6 +39,7 @@ function clampWpm(wpm: number): number {
 export default function RsvpView({
   text,
   sessionId,
+  isStreaming = false,
   wpm,
   baseFontSize,
   responsiveScale,
@@ -64,17 +66,25 @@ export default function RsvpView({
   const nextDueRef = useRef(0)
   const scheduledFlipAtRef = useRef<number | null>(null)
   const prevSessionIdRef = useRef<string | null>(sessionId)
+  const tokensRef = useRef(tokens)
+  const stableLongestCharsRef = useRef<number | null>(null)
 
+  tokensRef.current = tokens
   wpmRef.current = wpm
 
   const longestWordChars = useMemo(() => {
+    if (isStreaming && stableLongestCharsRef.current !== null && prevSessionIdRef.current === sessionId) {
+      return stableLongestCharsRef.current
+    }
     let maxLen = 8
     for (const tok of tokens) {
       const len = tok.prefix.length + 1 + tok.suffix.length
       if (len > maxLen) maxLen = len
     }
-    return Math.min(maxLen, 20)
-  }, [tokens])
+    const computed = Math.min(maxLen, 20)
+    stableLongestCharsRef.current = computed
+    return computed
+  }, [tokens, isStreaming, sessionId])
 
   const rsvpFontSize = useMemo(
     () =>
@@ -100,7 +110,7 @@ export default function RsvpView({
     })
     ro.observe(el)
     return () => ro.disconnect()
-  }, [tokens.length])
+  }, [])
 
   const clearTimer = useCallback(() => {
     if (timerRef.current !== null) {
@@ -136,14 +146,15 @@ export default function RsvpView({
   const scheduleFrom = useCallback(
     (startIndex: number, resetClock: boolean) => {
       clearTimer()
-      if (!playingRef.current || tokens.length === 0) return
-      if (startIndex >= tokens.length - 1) {
+      const currentTokens = tokensRef.current
+      if (!playingRef.current || currentTokens.length === 0) return
+      if (startIndex >= currentTokens.length - 1) {
         playingRef.current = false
         setIsPlaying(false)
         return
       }
 
-      const token = tokens[startIndex]
+      const token = currentTokens[startIndex]
       const delay = computeWordDelayMs(wpmRef.current, token.pauseMultiplier)
       const now = performance.now()
       if (resetClock || nextDueRef.current <= 0) {
@@ -161,13 +172,14 @@ export default function RsvpView({
         if (isMetricsTrackingEnabled()) {
           scheduledFlipAtRef.current = nextDueRef.current
         }
-        const nextIdx = Math.min(tokens.length - 1, wordIndexRef.current + 1)
+        const latestTokens = tokensRef.current
+        const nextIdx = Math.min(latestTokens.length - 1, wordIndexRef.current + 1)
         wordIndexRef.current = nextIdx
         setWordIndex(nextIdx)
         scheduleFrom(nextIdx, false)
       }, waitMs)
     },
-    [tokens, clearTimer]
+    [clearTimer]
   )
 
   useEffect(() => {
@@ -192,7 +204,8 @@ export default function RsvpView({
   useEffect(() => {
     playingRef.current = isPlaying
     if (isPlaying) {
-      if (wordIndexRef.current >= tokens.length - 1 && tokens.length > 1) {
+      const len = tokensRef.current.length
+      if (wordIndexRef.current >= len - 1 && len > 1) {
         wordIndexRef.current = 0
         setWordIndex(0)
       }
@@ -200,7 +213,7 @@ export default function RsvpView({
     } else {
       clearTimer()
     }
-  }, [isPlaying, tokens.length, scheduleFrom, clearTimer])
+  }, [isPlaying, scheduleFrom, clearTimer])
 
   const stepWords = useCallback(
     (delta: number) => {
