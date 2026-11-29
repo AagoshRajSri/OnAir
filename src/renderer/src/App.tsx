@@ -15,7 +15,8 @@ import type {
   AIStreamDonePayload,
   AIStreamErrorPayload,
   ResizeEdge,
-  ContextEditAction
+  ContextEditAction,
+  UpdateStatus
 } from '../../shared/types'
 import { DEFAULT_SETTINGS } from '../../shared/types'
 import { applySettingsToDOM } from './lib/themes'
@@ -80,6 +81,10 @@ declare global {
       aiStreamStart: (payload: AIStreamStartPayload) => Promise<void>
       aiStreamAbort: (streamId?: string) => Promise<boolean>
       aiListModels: (provider: AIProviderId, ollamaUrl?: string) => Promise<string[]>
+      updateStatusGet: () => Promise<UpdateStatus>
+      updateCheck: () => Promise<UpdateStatus>
+      updateDownload: () => Promise<UpdateStatus>
+      updateInstall: () => Promise<void>
       metricsEnabled: () => Promise<boolean>
       metricsMark: (payload: MetricsMarkPayload) => void
       onContentIncoming: (cb: (payload: ContentIncomingPayload) => void) => () => void
@@ -92,6 +97,7 @@ declare global {
       onAiStreamError: (cb: (payload: AIStreamErrorPayload) => void) => () => void
       onMaximizeChanged: (cb: (maximized: boolean) => void) => () => void
       onGhostModeChanged: (cb: (ghost: boolean) => void) => () => void
+      onUpdateStatusUpdated: (cb: (status: UpdateStatus) => void) => () => void
       getPathForFile: (file: File) => string
     }
   }

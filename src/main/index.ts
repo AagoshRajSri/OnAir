@@ -12,6 +12,7 @@ import { loadSettings, pruneSessions } from './storage'
 import { startClipboardWatcher, stopClipboardWatcher } from './clipboard'
 import { startBridgeForSettings, stopAllBridges } from './bridge-runtime'
 import { abortAiStream } from './ai/client'
+import { initUpdater, isUpdateInstalling } from './updater'
 import { IPC } from '../shared/types'
 
 if (!app.requestSingleInstanceLock()) {
@@ -33,6 +34,7 @@ if (!app.requestSingleInstanceLock()) {
     const settings = await loadSettings()
     syncLoginItemSettings(settings.openAtLogin)
     setupIpc()
+    initUpdater()
     const win = await createReaderWindow({ startHidden })
     const conflicts = await registerShortcuts()
 
@@ -74,11 +76,18 @@ if (!app.requestSingleInstanceLock()) {
   app.on('before-quit', (e) => {
     if (isQuitting) return
     isQuitting = true
-    e.preventDefault()
+    const installing = isUpdateInstalling()
+    if (!installing) {
+      e.preventDefault()
+    }
     unregisterAll()
     abortAiStream()
     stopClipboardWatcher()
     clearBoundsTimer()
+    if (installing) {
+      void stopAllBridges()
+      return
+    }
     let quitTimer: ReturnType<typeof setTimeout> | null = null
     void Promise.race([
       stopAllBridges(),

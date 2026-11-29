@@ -7,7 +7,8 @@ import {
   type ShortcutId,
   type BridgeMode,
   type BridgeStatus,
-  type AIProviderId
+  type AIProviderId,
+  type UpdateStatus
 } from '../../../shared/types'
 import { normalizeRelayUrl } from '../../../shared/relay-crypto'
 import { THEME_PRESETS } from '../lib/themes'
@@ -217,6 +218,10 @@ export default function SettingsPanel({
   const [hasKeyMap, setHasKeyMap] = useState<Partial<Record<AIProviderId, boolean>>>({})
   const [availableModels, setAvailableModels] = useState<string[]>([])
   const [loadingModels, setLoadingModels] = useState(false)
+  const [updateStatus, setUpdateStatus] = useState<UpdateStatus>({
+    state: 'idle',
+    currentVersion: '1.2.0'
+  })
   const isCustomFont = !FONT_OPTIONS.includes(settings.fontFamily)
   const recordingRef = useRef(recordingId)
   recordingRef.current = recordingId
@@ -246,6 +251,20 @@ export default function SettingsPanel({
     window.api.sessionsList().then(setSessions)
     window.api.shortcutsConflicts().then(setConflicts)
   }, [settings.shortcuts])
+
+  useEffect(() => {
+    let active = true
+    window.api.updateStatusGet?.().then((s) => {
+      if (active && s) setUpdateStatus(s)
+    })
+    const off = window.api.onUpdateStatusUpdated?.((s) => {
+      if (active) setUpdateStatus(s)
+    })
+    return () => {
+      active = false
+      off?.()
+    }
+  }, [])
 
   const handleFetchModels = async (quiet = false): Promise<void> => {
     setLoadingModels(true)
@@ -847,6 +866,82 @@ export default function SettingsPanel({
           </button>
         ))}
       </div>
+
+      <p className="sp-section-title">Updates</p>
+      <div className="sp-row" style={{ marginBottom: 6 }}>
+        <span className="sp-label">Current version</span>
+        <span className="sp-value">v{updateStatus.currentVersion}</span>
+      </div>
+      <div className="sp-row" style={{ marginBottom: 8, gap: 6, flexWrap: 'wrap' }}>
+        <span className="sp-hint" style={{ margin: 0, flex: '1 1 130px' }}>
+          {updateStatus.state === 'checking'
+            ? 'Checking GitHub Releases…'
+            : updateStatus.state === 'available'
+              ? `Update v${updateStatus.version ?? ''} available.`
+              : updateStatus.state === 'not-available'
+                ? 'You are on the latest version.'
+                : updateStatus.state === 'downloading'
+                  ? `Downloading update… ${updateStatus.percent ?? 0}%`
+                  : updateStatus.state === 'downloaded'
+                    ? `v${updateStatus.version ?? ''} ready to install.`
+                    : updateStatus.state === 'error'
+                      ? updateStatus.error || 'Update check failed.'
+                      : 'Check GitHub Releases for updates.'}
+        </span>
+        <div style={{ display: 'flex', gap: 4, flexShrink: 0 }}>
+          {(updateStatus.state === 'idle' ||
+            updateStatus.state === 'not-available' ||
+            updateStatus.state === 'error' ||
+            updateStatus.state === 'checking') && (
+            <button
+              type="button"
+              className="sp-btn"
+              disabled={updateStatus.state === 'checking'}
+              onClick={() => void window.api.updateCheck()}
+            >
+              {updateStatus.state === 'checking' ? 'Checking…' : 'Check for Updates'}
+            </button>
+          )}
+          {updateStatus.state === 'available' && (
+            <button
+              type="button"
+              className="sp-btn accent"
+              onClick={() => void window.api.updateDownload()}
+            >
+              Download Update
+            </button>
+          )}
+          {updateStatus.state === 'downloaded' && (
+            <button
+              type="button"
+              className="sp-btn accent"
+              onClick={() => void window.api.updateInstall()}
+            >
+              Restart &amp; Install
+            </button>
+          )}
+        </div>
+      </div>
+      {updateStatus.state === 'downloading' && (
+        <div
+          style={{
+            height: 4,
+            borderRadius: 2,
+            background: 'rgba(255, 255, 255, 0.08)',
+            overflow: 'hidden',
+            marginBottom: 8
+          }}
+        >
+          <div
+            style={{
+              height: '100%',
+              width: `${updateStatus.percent ?? 0}%`,
+              background: 'var(--ui-accent)',
+              transition: 'width 120ms ease'
+            }}
+          />
+        </div>
+      )}
     </>
   )
 

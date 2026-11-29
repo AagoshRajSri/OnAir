@@ -281,8 +281,30 @@ export const IPC = {
   aiStreamError: 'ai:stream-error',
   secretsSetKey: 'secrets:set-key',
   secretsHasKey: 'secrets:has-key',
-  secretsDeleteKey: 'secrets:delete-key'
+  secretsDeleteKey: 'secrets:delete-key',
+  updateCheck: 'update:check',
+  updateDownload: 'update:download',
+  updateInstall: 'update:install',
+  updateStatusGet: 'update:status-get',
+  updateStatus: 'update:status'
 } as const
+
+export type UpdateState =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'not-available'
+  | 'downloading'
+  | 'downloaded'
+  | 'error'
+
+export interface UpdateStatus {
+  state: UpdateState
+  currentVersion: string
+  version?: string
+  percent?: number
+  error?: string
+}
 
 export interface AIStreamStartPayload {
   streamId: string

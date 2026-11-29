@@ -57,6 +57,7 @@ import {
   deleteRemotePairingCode
 } from './secrets'
 import { abortAiStream, listProviderModels, runAiStream } from './ai/client'
+import { checkForUpdates, downloadUpdate, getUpdateStatus, installUpdate } from './updater'
 
 export function setupIpc(): void {
   ipcMain.handle(IPC.settingsGet, async () => {
@@ -359,5 +360,21 @@ export function setupIpc(): void {
   ipcMain.handle(IPC.aiListModels, async (_e, provider: AIProviderId, ollamaUrl?: string) => {
     const settings = await loadSettings()
     return listProviderModels(provider, ollamaUrl ?? settings.ollamaUrl)
+  })
+
+  ipcMain.handle(IPC.updateStatusGet, () => {
+    return getUpdateStatus()
+  })
+
+  ipcMain.handle(IPC.updateCheck, async () => {
+    return checkForUpdates()
+  })
+
+  ipcMain.handle(IPC.updateDownload, async () => {
+    return downloadUpdate()
+  })
+
+  ipcMain.handle(IPC.updateInstall, () => {
+    installUpdate()
   })
 }

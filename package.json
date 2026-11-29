@@ -1,6 +1,6 @@
 {
   "name": "onair",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "OnAir — floating reader companion",
   "main": "./out/main/index.js",
   "author": "OnAir",
@@ -16,6 +16,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "electron-updater": "^6.8.11",
     "mammoth": "1.9.0",
     "pdfjs-dist": "4.9.155",
     "react": "19.1.0",
@@ -57,10 +58,18 @@
       "src/onairlogo.png"
     ],
     "afterPack": "./build/afterPack.cjs",
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "AagoshRajSri",
+        "repo": "OnAir"
+      }
+    ],
     "win": {
       "target": "nsis",
       "icon": "build/icon.ico",
-      "signAndEditExecutable": false
+      "signAndEditExecutable": false,
+      "verifyUpdateCodeSignature": false
     },
     "nsis": {
       "oneClick": false,

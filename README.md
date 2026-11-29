@@ -12,10 +12,11 @@
 - **Always on top**: Runs at `screen-saver` level so it stays pinned above presentations and full-screen meetings while hidden from viewers.
 - **Frameless shadowless transparent window**: Supports DPI-aware custom 8-edge/corner resizing (down to `180×110` including the bottom-left exterior drag gutter) and compositor alpha opacity (`--win-opacity`) with a clean shadowless card.
 - **Camera top-center & custom default bounds**: First-run placement centers the visible card below the webcam flush with the top edge (`computeTopCenterBounds`). Includes a **Snap** (`Top`) quick button, **Use Current** capture, editable custom `W`/`H`/`X`/`Y` default bounds, **Reset**, and **Always open at default location & size** on launch (preserving current window size when no custom default is saved).
-- **Unobstructed compact mode & left-only scrollable docks**: When resized below `320×200` (down to `180×110`), top chrome collapses and controls move cleanly outside into a single **left-side** vertical pill dock (window, file/paste/edit/AI/mode, and hide actions) plus an exterior bottom navigation dock—leaving the right edge completely clear. Both the compact left dock and the standard top bar's left action group support smooth scrolling with hidden scrollbars (`scrollbar-width: none` / `::-webkit-scrollbar`) and progressive edge-fade overflow cues, paired with unified `16×16` SVG icons enlarged cleanly on small windows (`14–15 px`) and automatic `Scroll` label hiding below `380 px` stage width.
+- **Unobstructed compact mode & left-only scrollable docks**: When resized below `320×200` (down to `180×110`), top chrome collapses and controls move cleanly outside into a single **left-side** vertical pill dock (window, file/paste/edit/AI/mode, hide, and `Close` at the end) plus an exterior bottom navigation dock—leaving the right edge completely clear. Both the compact left dock and the standard top bar's left action group support smooth scrolling with hidden scrollbars (`scrollbar-width: none` / `::-webkit-scrollbar`) and progressive edge-fade overflow cues, paired with unified `16×16` SVG icons, one-word in-DOM `data-tooltip` labels, and automatic `Scroll` label hiding below `380 px` stage width.
 - **Drag & lock controls**: Dedicated 10 px top drag strip + exterior circular drag handle, with position Lock (`Ctrl+Alt+L`) pinning always-on-top while keeping drag and resize active.
-- **Configurable toolbar**: 32 px toolbar keeping all reading/window actions horizontally scrollable on the left (wheel-to-horizontal scrolling + fade-edge cues, right window controls pinned) and supporting `Hover`, `Always`, and `Minimal` visibility modes (auto-collapsed below `100 px` height).
-- **Capture-safe in-DOM UI & context menu**: Right-click menu, settings dropdowns, color pickers, and tooltips render purely in-DOM inside the protected HWND with zero external Chromium/Win32 popup leaks (uses Drag & Drop or `Ctrl+Alt+V` while sharing if avoiding the OS File Open dialog).
+- **Zero-shift overlay toolbar**: 32 px toolbar keeping all reading/window actions horizontally scrollable on the left (wheel-to-horizontal scrolling + fade-edge cues, right window controls pinned with `Close` at the end). In `Hover` mode, `.toolbar-overlay` floats as an `absolute` top overlay so hovering never shifts or reflows reading text; also supports `Always` and `Minimal` visibility modes (auto-collapsed below `100 px` height).
+- **Capture-safe in-DOM UI & context menu**: Right-click menu, portaled settings dropdowns (`createPortal` to `document.body` to prevent `backdrop-filter` offset), color pickers, and one-word tooltips render purely in-DOM inside the protected HWND with zero external Chromium/Win32 popup leaks (uses Drag & Drop or `Ctrl+Alt+V` while sharing if avoiding the OS File Open dialog).
+- **Clean exit & GitHub Releases auto-updater (`electron-updater`)**: `before-quit` explicitly tears down global shortcuts, active AI streams, clipboard watcher, bounds timer, and awaits `stopAllBridges()` (with a 1,500 ms guard) so zero processes linger in Task Manager. Packaged builds include an in-DOM **Updates** section under **Settings → Window** (`autoDownload = false`, `autoInstallOnAppQuit = true`, `isUpdateInstalling` handoff, zero native `Notification` or `dialog` popups; upload `latest.yml` and `.blockmap` alongside `OnAir Setup <version>.exe` on each GitHub Release).
 - **Window size presets**: Column (398×678), Compact (438×438), Wide (938×398), and Stage (1280×720).
 - **State persistence**: Remembers window position and dimensions across restarts with disconnected multi-monitor overlap recovery.
 
@@ -58,11 +59,11 @@
   - Constant-time 64-char hex pairing token comparison (`crypto.timingSafeEqual`) eliminates timing attack oracles.
   - Rejection with WebSocket close code **`1008`** (Policy Violation) for invalid tokens, bad origins, unconfigured extension IDs, or non-hello initial frames.
   - Strict monotonic packet sequencing (`seq`) drops out-of-order and duplicated frames.
-  - Automatic `ping`/`pong` keepalive (20 s interval) prevents Manifest V3 background service worker termination.
+  - Automatic `ping`/`pong` keepalive (25 s plain-text `'ping'` answered at Cloudflare's edge without waking hibernated Durable Objects, 10 s pong timeout, and 35 s / 40 s zombie socket recovery) plus a 1-minute `chrome.alarms` wakeup keeps Manifest V3 service workers alive across long idle periods.
   - Graceful `EADDRINUSE` handling: surfaces an informative error state in Settings without crashing the app.
 - **Chrome Extension (Manifest V3)**:
   - Bundled via esbuild into `extension/dist/`.
-  - Least-privilege permissions: only `["contextMenus", "storage"]` (no cookies, history, tabs, or `<all_urls>`).
+  - Least-privilege permissions: only `["contextMenus", "storage", "alarms"]` (no cookies, history, tabs, or `<all_urls>`).
   - Scoped `host_permissions` strictly for validated providers (`https://chatgpt.com/*`, `https://claude.ai/*`).
   - DOM `MutationObserver` with 50 ms leading + trailing throttle so streaming updates render smoothly and the final response chunk is never dropped.
   - Automatic streaming state detection with a 1,500 ms idle finalization fallback.
@@ -117,7 +118,7 @@ npx wrangler login && npx wrangler deploy
 | **Network Binding** | Loopback only | WebSocket server bound strictly to `127.0.0.1` (never `0.0.0.0`) |
 | **Extension Auth** | Timing-safe check | Pairing token validated via `crypto.timingSafeEqual`; Origin validated to exact extension ID |
 | **Attack Rejection** | Fast fail | WebSocket code `1008` issued immediately on auth failure, origin mismatch, or invalid handshake |
-| **Extension Scope** | Least privilege | Manifest V3 permissions restricted to `["contextMenus", "storage"]`; no wildcards or broad hosts |
+| **Extension Scope** | Least privilege | Manifest V3 permissions restricted to `["contextMenus", "storage", "alarms"]`; no wildcards or broad hosts |
 | **AI Network Boundary** | Main process only | All HTTP/SSE/NDJSON requests execute solely in `src/main/ai/`; renderer & preload stay 100% offline |
 | **API Key Storage** | DPAPI encrypted | Secrets encrypted at rest in `userData/secrets.enc` via `safeStorage`; renderer only queries `secretsHasKey` boolean |
 | **Screen Capture** | Excluded (`WDA_EXCLUDEFROMCAPTURE`) | `setContentProtection(true)` + `skipTaskbar: true` default on across lifecycle & display hooks; Ghost Mode (`Ctrl+Alt+G`) click-through + `data-capture-protected` cursor lock; zero external popup HWNDs (`ContextMenu`, selects, color pickers, tooltips rendered in-DOM) |
@@ -143,13 +144,13 @@ npm run lint
 # Run TypeScript type check across all targets (app, node, extension)
 npm run typecheck
 
-# Run full Vitest test suite (117 tests)
+# Run full Vitest test suite (133 tests)
 npm test
 
 # Build production bundles
 npm run build
 
-# Package Windows NSIS Installer (dist/OnAir Setup 1.0.1.exe)
+# Package Windows NSIS Installer (dist/OnAir Setup 1.2.0.exe + latest.yml + .blockmap)
 npm run build:win
 ```
 
@@ -180,15 +181,15 @@ Measured directly on the packaged build (`dist/win-unpacked/OnAir.exe`, Electron
 
 | Metric | Workload | Measured Trials | Median | P95 | Min / Max | Spec Target |
 |---|---|---:|---:|---:|---:|---|
-| `show-window` | Hide $\rightarrow$ Show (`win.show()`) | 31 | **5.073 ms** | **6.491 ms** | 3.903 / 7.214 ms | Median `< 300 ms` |
-| `clipboard-transfer` | ~1,000 chars | 30 | **23.432 ms** | **27.420 ms** | 3.969 / 31.563 ms | Median `< 200 ms` |
-| `clipboard-transfer` | ~50,000 chars | 30 | **20.142 ms** | **30.471 ms** | 13.644 / 35.522 ms | Median `< 200 ms` |
-| `content-display` | ~1,000 chars | 30 | **21.700 ms** | **26.000 ms** | 2.300 / 30.000 ms | Median `< 100 ms` |
-| `content-display` | ~50,000 chars | 30 | **18.200 ms** | **28.000 ms** | 11.700 / 32.600 ms | Median `< 100 ms` |
-| `theme-switch` | Theme swatch (~50k chars) | 30 | **22.600 ms** | **30.400 ms** | 19.700 / 30.600 ms | Median `< 100 ms` |
-| `session-switch` | ~100,000 chars | 30 | **28.550 ms** | **35.100 ms** | 19.500 / 35.100 ms | Median `< 300 ms` |
-| `Smoothness` | 10 s auto-scroll @ speed `200` | 10 s run | **60.065 FPS** avg | **0.0%** > 33 ms | — | $\ge$ 55 FPS, $\le$ 1% > 33 ms |
-| `Idle memory` | 60 s idle, 4 processes (no flags) | 4 procs | **108.12 MB** *(Task Mgr)* | — | 196.65 MB private commit / 360.01 MB total WS | Proposed `< 250 MB` |
+| `show-window` | Hide $\rightarrow$ Show (`win.show()`) | 31 | **3.367 ms** | **5.963 ms** | 1.457 / 6.923 ms | Median `< 300 ms` |
+| `clipboard-transfer` | ~1,000 chars | 30 | **24.657 ms** | **33.219 ms** | 2.299 / 33.628 ms | Median `< 200 ms` |
+| `clipboard-transfer` | ~50,000 chars | 30 | **26.051 ms** | **33.732 ms** | 7.408 / 34.587 ms | Median `< 200 ms` |
+| `content-display` | ~1,000 chars | 30 | **23.450 ms** | **32.100 ms** | 1.300 / 32.700 ms | Median `< 100 ms` |
+| `content-display` | ~50,000 chars | 30 | **24.700 ms** | **32.500 ms** | 6.100 / 33.000 ms | Median `< 100 ms` |
+| `theme-switch` | Theme swatch (~50k chars) | 30 | **25.100 ms** | **32.400 ms** | 17.400 / 32.600 ms | Median `< 100 ms` |
+| `session-switch` | ~100,000 chars | 30 | **22.250 ms** | **34.200 ms** | 19.100 / 34.400 ms | Median `< 300 ms` |
+| `Smoothness` | 10 s auto-scroll @ speed `200` | 10 s run | **60.057 FPS** avg | **0.0%** > 33 ms | — | $\ge$ 55 FPS, $\le$ 1% > 33 ms |
+| `Idle memory` | 60 s idle, 4 processes (no flags) | 4 procs | **107.58 MB** *(Task Mgr)* | — | 195.86 MB private commit / 361.48 MB total WS | Proposed `< 250 MB` |
 
 *(Task Manager's `Memory` metric sums `WorkingSetPrivate` across all 4 `OnAir.exe` processes without double-counting shared Chromium binaries. Note on measurement path: synthetic `WM_HOTKEY` global keystrokes are isolated in non-interactive Windows shells, so `scripts/verify-phase1-s9.mjs` invokes `window.api.windowApply({ hidden })` and `window.api.clipboardImport()` over CDP after real Windows clipboard updates; this bypasses OS `WM_HOTKEY` queue dispatch before `metrics.start()` and converges on the identical `win.show()` -> `win.on('show')` and `importFromClipboard()` -> double-`rAF` pipelines.)*
 
@@ -230,7 +231,7 @@ Measured directly on the packaged Electron build (`dist/win-unpacked/OnAir.exe`)
 
 ## Test Coverage Summary
 
-OnAir maintains **117 automated tests across 16 test suites** (100% passing):
+OnAir maintains **133 automated tests across 20 test suites** (100% passing):
 
 1. **`tests/normalize.test.ts`** (10 tests): CRLF/CR normalization, NUL stripping, trailing whitespace trimming, newline collapsing, edit mode constraints.
 2. **`tests/storage.test.ts`** (8 tests): Session history pruning, 7-day retention limit, 20-session cap, sort order integrity, default settings (`streamOnlyNew`, `autoScrollOnStream`, `alwaysOpenAtTopCenter`, `defaultBounds`).
@@ -248,3 +249,7 @@ OnAir maintains **117 automated tests across 16 test suites** (100% passing):
 14. **`tests/window-bounds.test.ts`** (3 tests): Camera top-center placement (`computeTopCenterBounds`), secondary monitor workArea clamping, and custom `defaultBounds` resolution (`resolveDefaultBounds`).
 15. **`tests/window-protection.test.ts`** (10 tests): `setContentProtection(true)` + `skipTaskbar: true` pre-show enforcement, `ready-to-show`/`restore`/display-change re-assertion, protected hide-on-minimize routing, unified `showReaderWindow()`/`hideReaderWindow()` recovery without `setSkipTaskbar` churn, `--hidden` startup suppression, packaged-only `openAtLogin` login-item sync, Ghost Mode pass-through & anti-lockout guards, DPI-safe keyboard resize/preset clamping, and conflict-free global shortcut registration (`Ctrl+Alt+G`, `W`, `Home`, `Shift+Arrows`, `S`, `P`).
 16. **`tests/ui-compact.test.ts`** (6 tests): Unified `16×16` SVG `Icons` rendering without Unicode/emoji fallbacks across `Toolbar`, `Reader`, `RsvpView`, and `PromptBar`; `Scroll` label auto-hiding under `380px`; left-only scrollable toolbars with hidden scrollbars, fade-edge scroll cues, and enlarged small-window dock icons; and left-edge `.ghost-edge-glow` overlay replacing `.ghost-pill`.
+17. **`tests/relay-crypto.test.ts`** (5 tests): `OA1.<roomId>.<secret>` pairing code encoding/decoding, HKDF-SHA256 + AES-256-GCM round-trip, AAD tamper rejection, and wrong-key rejection.
+18. **`relay/tests/relay.test.ts`** (3 tests): Cloudflare Durable Object `RelayRoom` capacity caps, role isolation (`sender ↔ receiver`), and `256 KiB` frame size enforcement.
+19. **`tests/relay-client.test.ts`** (4 tests): Main-process E2EE relay client decryption, content forwarding, monotonic replay rejection, and encrypted welcome/config reply.
+20. **`tests/updater.test.ts`** (4 tests): Dev-mode `!app.isPackaged` no-op guard, `checking → available → downloading → downloaded` state transitions, error handling, and `quitAndInstall(false, true)` handoff.

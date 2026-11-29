@@ -13,7 +13,8 @@ import type {
   AIStreamDonePayload,
   AIStreamErrorPayload,
   ResizeEdge,
-  ContextEditAction
+  ContextEditAction,
+  UpdateStatus
 } from '../shared/types'
 import { IPC } from '../shared/types'
 
@@ -125,6 +126,18 @@ contextBridge.exposeInMainWorld('api', {
   aiListModels: (provider: AIProviderId, ollamaUrl?: string): Promise<string[]> =>
     ipcRenderer.invoke(IPC.aiListModels, provider, ollamaUrl),
 
+  updateStatusGet: (): Promise<UpdateStatus> =>
+    ipcRenderer.invoke(IPC.updateStatusGet),
+
+  updateCheck: (): Promise<UpdateStatus> =>
+    ipcRenderer.invoke(IPC.updateCheck),
+
+  updateDownload: (): Promise<UpdateStatus> =>
+    ipcRenderer.invoke(IPC.updateDownload),
+
+  updateInstall: (): Promise<void> =>
+    ipcRenderer.invoke(IPC.updateInstall),
+
   // ── Fire-and-forget ──────────────────────────────────────────
   metricsEnabled: (): Promise<boolean> =>
     ipcRenderer.invoke(IPC.metricsEnabled),
@@ -192,6 +205,12 @@ contextBridge.exposeInMainWorld('api', {
     const handler = (_event: Electron.IpcRendererEvent, ghost: boolean): void => cb(ghost)
     ipcRenderer.on(IPC.windowGhostChanged, handler)
     return () => ipcRenderer.off(IPC.windowGhostChanged, handler)
+  },
+
+  onUpdateStatusUpdated: (cb: (status: UpdateStatus) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, status: UpdateStatus): void => cb(status)
+    ipcRenderer.on(IPC.updateStatus, handler)
+    return () => ipcRenderer.off(IPC.updateStatus, handler)
   },
 
   // ── Utility ──────────────────────────────────────────────────
