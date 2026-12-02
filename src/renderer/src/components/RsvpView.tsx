@@ -29,6 +29,8 @@ interface RsvpViewProps {
   onWpmChange: (nextWpm: number) => void
   onPlayingChange?: (playing: boolean) => void
   onWheel?: (e: React.WheelEvent) => void
+  voiceSyncEnabled?: boolean
+  voiceAnchorWordIndex?: number
 }
 
 function clampWpm(wpm: number): number {
@@ -49,7 +51,9 @@ export default function RsvpView({
   commandEvent,
   onWpmChange,
   onPlayingChange,
-  onWheel
+  onWheel,
+  voiceSyncEnabled = false,
+  voiceAnchorWordIndex
 }: RsvpViewProps): ReactElement {
   const tokens = useMemo(() => tokenizeRsvp(text), [text])
   const [wordIndex, setWordIndex] = useState(0)
@@ -142,6 +146,21 @@ export default function RsvpView({
     containerRef.current?.focus({ preventScroll: true })
     return () => clearTimer()
   }, [clearTimer])
+
+  // Track spoken word anchor when Voice-Sync is active
+  useEffect(() => {
+    if (!voiceSyncEnabled || voiceAnchorWordIndex === undefined || tokens.length === 0) return
+    const clamped = Math.max(0, Math.min(voiceAnchorWordIndex, tokens.length - 1))
+    if (playingRef.current) {
+      clearTimer()
+      playingRef.current = false
+      setIsPlaying(false)
+    }
+    if (wordIndexRef.current !== clamped) {
+      wordIndexRef.current = clamped
+      setWordIndex(clamped)
+    }
+  }, [voiceSyncEnabled, voiceAnchorWordIndex, tokens.length, clearTimer])
 
   const scheduleFrom = useCallback(
     (startIndex: number, resetClock: boolean) => {

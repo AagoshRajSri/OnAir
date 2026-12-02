@@ -165,7 +165,8 @@ export class BridgeServer {
     const server = this.wss
     this.wss = null
 
-    for (const ws of this.allSockets) {
+    const closingSockets = Array.from(this.allSockets)
+    for (const ws of closingSockets) {
       try {
         ws.close(1000, 'Bridge stopping')
       } catch {
@@ -177,8 +178,21 @@ export class BridgeServer {
     this.configSubscribedSockets.clear()
 
     if (server) {
+      const killTimer = setTimeout(() => {
+        for (const ws of closingSockets) {
+          try {
+            if (ws.readyState !== WebSocket.CLOSED) ws.terminate()
+          } catch {
+            /* ignore */
+          }
+        }
+      }, 100)
+      killTimer.unref?.()
       await new Promise<void>((resolve) => {
-        server.close(() => resolve())
+        server.close(() => {
+          clearTimeout(killTimer)
+          resolve()
+        })
       })
     }
 
@@ -250,8 +264,21 @@ export class BridgeServer {
   }
 
   private handleConnection(ws: WebSocket, req: IncomingMessage): void {
+    let handshakeTimer: ReturnType<typeof setTimeout> | null = null
+    ws.on('error', () => {
+      if (handshakeTimer) {
+        clearTimeout(handshakeTimer)
+        handshakeTimer = null
+      }
+      /* Swallow per-socket errors (e.g. abrupt extension reload) so server stays alive */
+    })
+
     if (!isOriginAllowed(req.headers.origin, this.config.extensionId)) {
-      ws.close(BRIDGE_CLOSE_POLICY_VIOLATION, 'Invalid origin')
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.close(BRIDGE_CLOSE_POLICY_VIOLATION, 'Invalid origin')
+      } else if (ws.readyState === WebSocket.CONNECTING) {
+        ws.terminate()
+      }
       return
     }
 
@@ -259,7 +286,8 @@ export class BridgeServer {
     let authenticated = false
     let provider: BridgeProvider = 'chatgpt'
 
-    const handshakeTimer = setTimeout(() => {
+    handshakeTimer = setTimeout(() => {
+      handshakeTimer = null
       if (!authenticated && ws.readyState === WebSocket.OPEN) {
         ws.close(BRIDGE_CLOSE_POLICY_VIOLATION, 'Handshake timeout')
       }
@@ -272,14 +300,20 @@ export class BridgeServer {
         parsed = JSON.parse(rawDataToString(rawData))
       } catch {
         if (!authenticated) {
-          clearTimeout(handshakeTimer)
+          if (handshakeTimer) {
+            clearTimeout(handshakeTimer)
+            handshakeTimer = null
+          }
           ws.close(BRIDGE_CLOSE_POLICY_VIOLATION, 'Malformed handshake')
         }
         return
       }
 
       if (!authenticated) {
-        clearTimeout(handshakeTimer)
+        if (handshakeTimer) {
+          clearTimeout(handshakeTimer)
+          handshakeTimer = null
+        }
         if (
           !isPlainObject(parsed) ||
           parsed.type !== 'hello' ||
@@ -319,7 +353,11 @@ export class BridgeServer {
 
       if (parsed.type === 'ping') {
         if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: 'pong' }))
+          try {
+            ws.send(JSON.stringify({ type: 'pong' }))
+          } catch {
+            /* ignore */
+          }
         }
         return
       }
@@ -329,12 +367,11 @@ export class BridgeServer {
       }
     })
 
-    ws.on('error', () => {
-      /* Swallow per-socket errors (e.g. abrupt extension reload) so server stays alive */
-    })
-
     ws.on('close', () => {
-      clearTimeout(handshakeTimer)
+      if (handshakeTimer) {
+        clearTimeout(handshakeTimer)
+        handshakeTimer = null
+      }
       this.allSockets.delete(ws)
       this.configSubscribedSockets.delete(ws)
       if (this.authenticatedSockets.delete(ws) && this.status.state === 'listening') {

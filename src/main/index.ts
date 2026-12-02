@@ -8,11 +8,13 @@ import {
 } from './window'
 import { registerShortcuts, unregisterAll } from './shortcuts'
 import { setupIpc } from './ipc'
-import { loadSettings, pruneSessions } from './storage'
+import { flushSettings, loadSettings, pruneSessions } from './storage'
 import { startClipboardWatcher, stopClipboardWatcher } from './clipboard'
 import { startBridgeForSettings, stopAllBridges } from './bridge-runtime'
 import { abortAiStream } from './ai/client'
 import { initUpdater, isUpdateInstalling } from './updater'
+import { armVoiceLoopback } from './audio-loopback'
+import { cancelAsrDownload } from './asr-assets'
 import { IPC } from '../shared/types'
 
 if (!app.requestSingleInstanceLock()) {
@@ -82,22 +84,24 @@ if (!app.requestSingleInstanceLock()) {
     }
     unregisterAll()
     abortAiStream()
+    armVoiceLoopback(false)
+    cancelAsrDownload()
     stopClipboardWatcher()
     clearBoundsTimer()
     if (installing) {
-      void stopAllBridges()
+      void Promise.allSettled([flushSettings(), stopAllBridges()])
       return
     }
     let quitTimer: ReturnType<typeof setTimeout> | null = null
     void Promise.race([
-      stopAllBridges(),
+      Promise.allSettled([flushSettings(), stopAllBridges()]),
       new Promise<void>((resolve) => {
         quitTimer = setTimeout(resolve, 1500)
         quitTimer.unref?.()
       })
     ]).finally(() => {
       if (quitTimer) clearTimeout(quitTimer)
-      app.exit(0)
+      app.quit()
     })
   })
 }

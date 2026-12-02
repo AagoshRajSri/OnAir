@@ -1,6 +1,8 @@
 import { chatgptAdapter } from './providers/chatgpt'
 import { claudeAdapter } from './providers/claude'
 import type { ExtractedReply, ProviderAdapter, ProviderId } from './providers/types'
+import { inspectAudioInputDevices } from './audio-guard'
+export { inspectAudioInputDevices } from './audio-guard'
 
 export const THROTTLE_MS = 50
 export const IDLE_FINALIZE_MS = 1500
@@ -70,11 +72,20 @@ export function createMirrorController(options: MirrorControllerOptions): Mirror
   let skipExistingOnStart = Boolean(streamOnlyNew)
   let observer: MutationObserver | null = null
   let throttleTimer: ReturnType<typeof setTimeout> | null = null
+  const MAX_TRACKED_REPLIES = 200
   let idleFinalTimer: ReturnType<typeof setTimeout> | null = null
   let lastScanMs = -Infinity
   let pendingMutationT0: number | null = null
-  let activeReplyId: string | null = null
   const stateById = new Map<string, TrackedReplyState>()
+
+  const trackReplyState = (id: string, nextState: TrackedReplyState): void => {
+    stateById.delete(id)
+    stateById.set(id, nextState)
+    if (stateById.size > MAX_TRACKED_REPLIES) {
+      const oldestKey = stateById.keys().next().value
+      if (oldestKey !== undefined) stateById.delete(oldestKey)
+    }
+  }
 
   const clearIdleTimer = (): void => {
     if (idleFinalTimer !== null) {
@@ -89,13 +100,13 @@ export function createMirrorController(options: MirrorControllerOptions): Mirror
       idleFinalTimer = null
       if (!enabled) return
       const latest = adapter.getLatestReply(doc)
-      const targetId = latest?.id ?? replyId
+      const targetId = latest && stateById.has(latest.id) ? latest.id : replyId
       const tracked = stateById.get(targetId)
       if (!tracked || tracked.finalSent) return
 
       const finalText = latest && latest.id === targetId && latest.text ? latest.text : tracked.text
       const nextSeq = tracked.seq + 1
-      stateById.set(targetId, {
+      trackReplyState(targetId, {
         text: finalText,
         isStreaming: false,
         finalSent: true,
@@ -114,7 +125,6 @@ export function createMirrorController(options: MirrorControllerOptions): Mirror
   }
 
   const emitReply = (reply: ExtractedReply, t0: number, forceEmit: boolean): void => {
-    activeReplyId = reply.id
     const prev = stateById.get(reply.id)
     const flippedToFinal = Boolean(prev?.isStreaming && !reply.isStreaming)
     const isFinal = !reply.isStreaming || flippedToFinal
@@ -124,7 +134,7 @@ export function createMirrorController(options: MirrorControllerOptions): Mirror
 
     if (forceEmit || textChanged || needsFinalEmit) {
       const nextSeq = (prev?.seq ?? 0) + 1
-      stateById.set(reply.id, {
+      trackReplyState(reply.id, {
         text: reply.text,
         isStreaming: reply.isStreaming,
         finalSent: isFinal,
@@ -140,7 +150,7 @@ export function createMirrorController(options: MirrorControllerOptions): Mirror
         t0
       })
     } else if (prev && prev.isStreaming !== reply.isStreaming) {
-      stateById.set(reply.id, {
+      trackReplyState(reply.id, {
         ...prev,
         isStreaming: reply.isStreaming
       })
@@ -178,12 +188,6 @@ export function createMirrorController(options: MirrorControllerOptions): Mirror
     if (pendingMutationT0 === null) {
       pendingMutationT0 = epochNow()
     }
-    if (activeReplyId) {
-      const tracked = stateById.get(activeReplyId)
-      if (tracked && !tracked.finalSent) {
-        resetIdleTimer(activeReplyId)
-      }
-    }
 
     const currentMs = now()
     const elapsed = currentMs - lastScanMs
@@ -207,9 +211,8 @@ export function createMirrorController(options: MirrorControllerOptions): Mirror
   const baselineSettledReply = (): void => {
     const reply = adapter.getLatestReply(doc)
     if (!reply || !reply.text || reply.isStreaming) return
-    activeReplyId = reply.id
     const prev = stateById.get(reply.id)
-    stateById.set(reply.id, {
+    trackReplyState(reply.id, {
       text: reply.text,
       isStreaming: false,
       finalSent: true,
@@ -295,17 +298,22 @@ if (
   const adapter = resolveAdapter(window.location)
   if (adapter) {
     let tabEnabled = false
+    let stateVersion = 0
     const controller = createMirrorController({
       adapter,
       doc: document,
       streamOnlyNew: true,
       sendMessage: (msg) => {
+        if (!chrome.runtime?.id) {
+          controller.stop()
+          return
+        }
         try {
           chrome.runtime.sendMessage(msg).catch(() => {
-            /* Ignore transient MV3 wake errors */
+            if (!chrome.runtime?.id) controller.stop()
           })
         } catch {
-          /* Extension context invalidated after reload */
+          controller.stop()
         }
       }
     })
@@ -333,6 +341,7 @@ if (
         return false
       }
       if (message.type === 'tab-enabled-changed') {
+        stateVersion++
         if (typeof message.streamOnlyNew === 'boolean') {
           controller.setStreamOnlyNew(message.streamOnlyNew, false)
         }
@@ -343,6 +352,7 @@ if (
         return false
       }
       if (message.type === 'stream-only-new-changed') {
+        stateVersion++
         controller.setStreamOnlyNew(
           Boolean(message.streamOnlyNew),
           Boolean(message.syncExisting) && tabEnabled
@@ -365,13 +375,28 @@ if (
         })
         return false
       }
+      if (message.type === 'check-audio-devices') {
+        if (!navigator.mediaDevices?.enumerateDevices) {
+          sendResponse({ hasPermission: false, hasVirtualCable: false, matchedDevice: null })
+          return false
+        }
+        void navigator.mediaDevices
+          .enumerateDevices()
+          .then((devices) => sendResponse(inspectAudioInputDevices(devices)))
+          .catch(() =>
+            sendResponse({ hasPermission: false, hasVirtualCable: false, matchedDevice: null })
+          )
+        return true
+      }
       return false
     })
 
+    const initialVersion = stateVersion
     try {
       chrome.runtime
         .sendMessage({ type: 'get-tab-state' })
         .then((res: { enabled?: boolean; streamOnlyNew?: boolean } | undefined) => {
+          if (stateVersion !== initialVersion) return
           if (typeof res?.streamOnlyNew === 'boolean') {
             controller.setStreamOnlyNew(res.streamOnlyNew, false)
           }

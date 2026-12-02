@@ -2,6 +2,7 @@ import { app, BrowserWindow, screen, nativeImage, type Rectangle } from 'electro
 import { join } from 'path'
 import { loadSettings, saveSettings } from './storage'
 import { metrics } from './metrics'
+import { armVoiceLoopback } from './audio-loopback'
 import type { Settings, WindowApplyPayload, ContentIncomingPayload, ResizeEdge } from '../shared/types'
 import { IPC } from '../shared/types'
 
@@ -25,6 +26,7 @@ let windowAlwaysOnTop = true
 let windowContentProtected = true
 let windowGhostMode = false
 let manualMinimizeAllowed = false
+let manualMinimizeTimer: ReturnType<typeof setTimeout> | null = null
 let ignoreMouseState = false
 let ghostConflictChecker: () => boolean = () => false
 let presetCycleIndex = -1
@@ -485,6 +487,8 @@ export async function createReaderWindow(
   }
 
   win.webContents.on('will-navigate', (e) => e.preventDefault())
+  win.webContents.on('did-start-navigation', () => armVoiceLoopback(false))
+  win.webContents.on('destroyed', () => armVoiceLoopback(false))
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('context-menu', (e) => e.preventDefault())
   win.webContents.on('devtools-opened', () => {
@@ -561,6 +565,7 @@ export async function createReaderWindow(
     try {
       if (win.isDestroyed()) return
       const s = await loadSettings()
+      if (win.isDestroyed() || (typeof win.isFocused === 'function' && win.isFocused())) return
       if (s.locked || s.alwaysOnTop) {
         if (win.isVisible() && !win.isAlwaysOnTop()) {
           win.setAlwaysOnTop(true, 'screen-saver')
@@ -707,9 +712,14 @@ export async function applyWindowSettings(
     manualMinimizeAllowed = true
     win.setMinimizable(true)
     win.minimize()
-    setTimeout(() => {
+    if (manualMinimizeTimer) {
+      clearTimeout(manualMinimizeTimer)
+    }
+    manualMinimizeTimer = setTimeout(() => {
+      manualMinimizeTimer = null
       manualMinimizeAllowed = false
     }, 300)
+    manualMinimizeTimer.unref?.()
     return
   }
 
@@ -805,19 +815,17 @@ export async function applyWindowSettings(
 
   if (payload.alwaysOnTop !== undefined) {
     windowAlwaysOnTop = payload.alwaysOnTop
-    if (payload.alwaysOnTop || windowLocked) {
-      win.setAlwaysOnTop(true, 'screen-saver')
-    } else {
-      win.setAlwaysOnTop(false)
-    }
   }
 
   if (payload.locked !== undefined) {
     windowLocked = payload.locked
     win.setMinimizable(!payload.locked)
-    if (payload.locked || windowAlwaysOnTop) {
+  }
+
+  if (payload.alwaysOnTop !== undefined || payload.locked !== undefined) {
+    if (windowAlwaysOnTop || windowLocked) {
       win.setAlwaysOnTop(true, 'screen-saver')
-    } else if (payload.alwaysOnTop === undefined) {
+    } else {
       win.setAlwaysOnTop(false)
     }
   }

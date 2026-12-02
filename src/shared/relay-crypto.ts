@@ -164,7 +164,8 @@ export function normalizeRelayUrl(raw: unknown): string | null {
   else if (protocol === 'http:') protocol = 'ws:'
 
   const host = parsed.hostname.toLowerCase()
-  const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1'
+  const isLoopback =
+    host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]'
   if (protocol !== 'wss:' && !(protocol === 'ws:' && isLoopback)) {
     return null
   }

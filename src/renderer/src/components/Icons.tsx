@@ -255,3 +255,12 @@ export function IconDragCorner({ size = 11, className }: IconProps): ReactElemen
   )
 }
 
+export function IconMic({ size = 14, className }: IconProps): ReactElement {
+  return (
+    <svg {...DEFAULT_SVG_PROPS} width={size} height={size} className={joinClass(className)}>
+      <rect x="5.5" y="1.5" width="5" height="8" rx="2.5" />
+      <path d="M3 8.5a5 5 0 0 0 10 0M8 13.5v-4.5" />
+    </svg>
+  )
+}
+

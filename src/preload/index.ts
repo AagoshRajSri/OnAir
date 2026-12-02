@@ -14,7 +14,11 @@ import type {
   AIStreamErrorPayload,
   ResizeEdge,
   ContextEditAction,
-  UpdateStatus
+  UpdateStatus,
+  AsrCacheStatus,
+  AsrDownloadProgress,
+  AsrLoadAssetsResult,
+  VoiceModelTier
 } from '../shared/types'
 import { IPC } from '../shared/types'
 
@@ -138,6 +142,24 @@ contextBridge.exposeInMainWorld('api', {
   updateInstall: (): Promise<void> =>
     ipcRenderer.invoke(IPC.updateInstall),
 
+  voiceLoopbackArm: (armed: boolean): Promise<boolean> =>
+    ipcRenderer.invoke(IPC.voiceLoopbackArm, armed),
+
+  asrStatusGet: (tier?: VoiceModelTier): Promise<AsrCacheStatus> =>
+    ipcRenderer.invoke(IPC.asrStatusGet, tier),
+
+  asrDownloadStart: (tier?: VoiceModelTier): Promise<AsrCacheStatus> =>
+    ipcRenderer.invoke(IPC.asrDownloadStart, tier),
+
+  asrDownloadCancel: (): Promise<boolean> =>
+    ipcRenderer.invoke(IPC.asrDownloadCancel),
+
+  asrDeleteCache: (tier?: VoiceModelTier): Promise<AsrCacheStatus> =>
+    ipcRenderer.invoke(IPC.asrDeleteCache, tier),
+
+  asrLoadAssets: (tier?: VoiceModelTier): Promise<AsrLoadAssetsResult> =>
+    ipcRenderer.invoke(IPC.asrLoadAssets, tier),
+
   // ── Fire-and-forget ──────────────────────────────────────────
   metricsEnabled: (): Promise<boolean> =>
     ipcRenderer.invoke(IPC.metricsEnabled),
@@ -211,6 +233,13 @@ contextBridge.exposeInMainWorld('api', {
     const handler = (_event: Electron.IpcRendererEvent, status: UpdateStatus): void => cb(status)
     ipcRenderer.on(IPC.updateStatus, handler)
     return () => ipcRenderer.off(IPC.updateStatus, handler)
+  },
+
+  onAsrDownloadProgress: (cb: (progress: AsrDownloadProgress) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, progress: AsrDownloadProgress): void =>
+      cb(progress)
+    ipcRenderer.on(IPC.asrDownloadProgress, handler)
+    return () => ipcRenderer.off(IPC.asrDownloadProgress, handler)
   },
 
   // ── Utility ──────────────────────────────────────────────────

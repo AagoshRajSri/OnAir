@@ -93,7 +93,9 @@ let lastClipboard = ''
           }
           deliverContentToWindow(liveTarget, payload)
         } finally {
-          inFlight = false
+          if (token === watcherToken) {
+            inFlight = false
+          }
         }
       })()
     }, 500)

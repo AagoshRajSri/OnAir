@@ -9,7 +9,8 @@ import type {
   AIProviderId,
   AIStreamStartPayload,
   ResizeEdge,
-  ContextEditAction
+  ContextEditAction,
+  VoiceModelTier
 } from '../shared/types'
 import {
   loadSettings,
@@ -58,13 +59,23 @@ import {
 } from './secrets'
 import { abortAiStream, listProviderModels, runAiStream } from './ai/client'
 import { checkForUpdates, downloadUpdate, getUpdateStatus, installUpdate } from './updater'
+import { armVoiceLoopback } from './audio-loopback'
+import {
+  cancelAsrDownload,
+  deleteAsrCache,
+  getAsrStatus,
+  loadAsrAssets,
+  startAsrDownload
+} from './asr-assets'
 
 export function setupIpc(): void {
   ipcMain.handle(IPC.settingsGet, async () => {
     return loadSettings()
   })
 
-  ipcMain.handle(IPC.settingsSet, async (_e, patch: Partial<Settings>) => {
+  ipcMain.handle(IPC.settingsSet, async (_e, rawPatch: Partial<Settings>) => {
+    const patch: Partial<Settings> =
+      rawPatch && typeof rawPatch === 'object' && !Array.isArray(rawPatch) ? rawPatch : {}
     const win = getMainWindow()
     const current = await loadSettings()
     const updated: Settings = {
@@ -107,9 +118,10 @@ export function setupIpc(): void {
     if (win) {
       await applyWindowSettings(win, {
         opacity: patch.opacity,
-        contentProtection: patch.contentProtection,
+        contentProtection:
+          patch.contentProtection !== undefined ? updated.contentProtection : undefined,
         alwaysOnTop: patch.alwaysOnTop !== undefined ? updated.alwaysOnTop : undefined,
-        locked: patch.locked
+        locked: patch.locked !== undefined ? updated.locked : undefined
       })
     }
 
@@ -162,6 +174,9 @@ export function setupIpc(): void {
   })
 
   ipcMain.handle(IPC.fileImport, async (_e, filePath: string) => {
+    if (typeof filePath !== 'string' || !filePath.trim()) {
+      throw new Error('Invalid file path')
+    }
     const win = getMainWindow()
     if (!win) throw new Error('No active window')
     return importFile(filePath, win)
@@ -237,7 +252,14 @@ export function setupIpc(): void {
   })
 
   ipcMain.on(IPC.metricsMark, (_e, payload: MetricsMarkPayload) => {
-    metrics.handleMark(payload)
+    if (
+      payload &&
+      typeof payload.metric === 'string' &&
+      typeof payload.timeMs === 'number' &&
+      Number.isFinite(payload.timeMs)
+    ) {
+      metrics.handleMark(payload)
+    }
   })
 
   ipcMain.handle(IPC.bridgeStatusGet, async () => {
@@ -342,7 +364,7 @@ export function setupIpc(): void {
         prompt: payload.prompt,
         contextText: payload.contextText,
         transform: payload.transform,
-        ollamaUrl: payload.ollamaUrl ?? settings.ollamaUrl
+        ollamaUrl: payload.ollamaUrl?.trim() || settings.ollamaUrl
       },
       {
         onChunk: (chunk) => sendIfAlive(IPC.aiStreamChunk, chunk),
@@ -350,7 +372,12 @@ export function setupIpc(): void {
         onError: (err) => sendIfAlive(IPC.aiStreamError, err),
         onToast: (msg) => sendIfAlive(IPC.toast, msg)
       }
-    )
+    ).catch((err) => {
+      sendIfAlive(IPC.aiStreamError, {
+        streamId: payload.streamId,
+        error: err instanceof Error ? err.message : 'AI stream failed'
+      })
+    })
   })
 
   ipcMain.handle(IPC.aiStreamAbort, (_e, streamId?: string) => {
@@ -359,7 +386,7 @@ export function setupIpc(): void {
 
   ipcMain.handle(IPC.aiListModels, async (_e, provider: AIProviderId, ollamaUrl?: string) => {
     const settings = await loadSettings()
-    return listProviderModels(provider, ollamaUrl ?? settings.ollamaUrl)
+    return listProviderModels(provider, ollamaUrl?.trim() || settings.ollamaUrl)
   })
 
   ipcMain.handle(IPC.updateStatusGet, () => {
@@ -376,5 +403,32 @@ export function setupIpc(): void {
 
   ipcMain.handle(IPC.updateInstall, () => {
     installUpdate()
+  })
+
+  ipcMain.handle(IPC.voiceLoopbackArm, (_e, armed: boolean) => {
+    return armVoiceLoopback(Boolean(armed))
+  })
+
+  const parseTier = (tier?: unknown): VoiceModelTier =>
+    tier === 'high-accuracy' ? 'high-accuracy' : 'standard'
+
+  ipcMain.handle(IPC.asrStatusGet, async (_e, tier?: VoiceModelTier) => {
+    return getAsrStatus(parseTier(tier))
+  })
+
+  ipcMain.handle(IPC.asrDownloadStart, async (_e, tier?: VoiceModelTier) => {
+    return startAsrDownload(parseTier(tier))
+  })
+
+  ipcMain.handle(IPC.asrDownloadCancel, () => {
+    return cancelAsrDownload()
+  })
+
+  ipcMain.handle(IPC.asrDeleteCache, async (_e, tier?: VoiceModelTier) => {
+    return deleteAsrCache(parseTier(tier))
+  })
+
+  ipcMain.handle(IPC.asrLoadAssets, async (_e, tier?: VoiceModelTier) => {
+    return loadAsrAssets(parseTier(tier))
   })
 }

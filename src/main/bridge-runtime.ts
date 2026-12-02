@@ -21,50 +21,62 @@ export function emitCombinedBridgeStatus(mode: BridgeMode): void {
   win.webContents.send(IPC.bridgeStatusUpdated, combined)
 }
 
+let bridgeLifecycleQueue: Promise<void> = Promise.resolve()
+
+function enqueueBridgeOp(fn: () => Promise<void>): Promise<void> {
+  const next = bridgeLifecycleQueue.catch(() => {}).then(fn)
+  bridgeLifecycleQueue = next.catch(() => {})
+  return next
+}
+
 export async function startBridgeForSettings(settings: Settings): Promise<void> {
-  if (settings.bridgeMode === 'remote') {
-    await stopAppBridge()
-    const pairingCode = await getRemotePairingCode()
-    await startAppRelay(
+  return enqueueBridgeOp(async () => {
+    if (settings.bridgeMode === 'remote') {
+      await stopAppBridge()
+      const pairingCode = await getRemotePairingCode()
+      await startAppRelay(
+        {
+          relayUrl: settings.remoteRelayUrl,
+          pairingCode,
+          streamOnlyNew: settings.bridgeStreamOnlyNew
+        },
+        {
+          metricsEnabled: isMetricsEnabled,
+          onContent: (payload) => deliverContentToWindow(getMainWindow(), payload),
+          onStatusChange: () => emitCombinedBridgeStatus('remote'),
+          onToast: (msg) => {
+            const w = getMainWindow()
+            if (w && !w.isDestroyed()) {
+              w.webContents.send(IPC.toast, msg)
+            }
+          }
+        }
+      )
+      emitCombinedBridgeStatus('remote')
+      return
+    }
+
+    await stopAppRelay()
+    await startAppBridge(
       {
-        relayUrl: settings.remoteRelayUrl,
-        pairingCode,
+        port: settings.bridgePort,
+        token: settings.bridgeToken,
+        extensionId: settings.bridgeExtensionId,
         streamOnlyNew: settings.bridgeStreamOnlyNew
       },
       {
         metricsEnabled: isMetricsEnabled,
         onContent: (payload) => deliverContentToWindow(getMainWindow(), payload),
-        onStatusChange: () => emitCombinedBridgeStatus('remote'),
-        onToast: (msg) => {
-          const w = getMainWindow()
-          if (w && !w.isDestroyed()) {
-            w.webContents.send(IPC.toast, msg)
-          }
-        }
+        onStatusChange: () => emitCombinedBridgeStatus('local')
       }
     )
-    emitCombinedBridgeStatus('remote')
-    return
-  }
-
-  await stopAppRelay()
-  await startAppBridge(
-    {
-      port: settings.bridgePort,
-      token: settings.bridgeToken,
-      extensionId: settings.bridgeExtensionId,
-      streamOnlyNew: settings.bridgeStreamOnlyNew
-    },
-    {
-      metricsEnabled: isMetricsEnabled,
-      onContent: (payload) => deliverContentToWindow(getMainWindow(), payload),
-      onStatusChange: () => emitCombinedBridgeStatus('local')
-    }
-  )
-  emitCombinedBridgeStatus('local')
+    emitCombinedBridgeStatus('local')
+  })
 }
 
 export async function stopAllBridges(): Promise<void> {
-  await Promise.all([stopAppBridge(), stopAppRelay()])
+  return enqueueBridgeOp(async () => {
+    await Promise.all([stopAppBridge(), stopAppRelay()])
+  })
 }
 

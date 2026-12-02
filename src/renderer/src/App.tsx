@@ -23,10 +23,12 @@ import { applySettingsToDOM } from './lib/themes'
 import { setScrollMetricsEnabled, isMetricsTrackingEnabled } from './lib/autoscroll'
 import { splitSentences, clampSentenceIndex } from './lib/sentences'
 import Reader from './components/Reader'
-import Toolbar from './components/Toolbar'
+import Toolbar, { type VoiceSyncUiState } from './components/Toolbar'
 import SettingsPanel from './components/SettingsPanel'
 import PromptBar from './components/PromptBar'
 import ContextMenu, { type ContextMenuState } from './components/ContextMenu'
+import { VoiceSyncSession } from './audio/voice-sync-session'
+import { computeVoiceScriptUpdate } from './lib/voice-aligner'
 import {
   IconChevronLeft,
   IconChevronRight,
@@ -38,6 +40,7 @@ import {
   IconFolder,
   IconLock,
   IconMaximize,
+  IconMic,
   IconMode,
   IconPause,
   IconPlay,
@@ -85,6 +88,20 @@ declare global {
       updateCheck: () => Promise<UpdateStatus>
       updateDownload: () => Promise<UpdateStatus>
       updateInstall: () => Promise<void>
+      voiceLoopbackArm: (armed: boolean) => Promise<boolean>
+      asrStatusGet: (
+        tier?: import('../../shared/types').VoiceModelTier
+      ) => Promise<import('../../shared/types').AsrCacheStatus>
+      asrDownloadStart: (
+        tier?: import('../../shared/types').VoiceModelTier
+      ) => Promise<import('../../shared/types').AsrCacheStatus>
+      asrDownloadCancel: () => Promise<boolean>
+      asrDeleteCache: (
+        tier?: import('../../shared/types').VoiceModelTier
+      ) => Promise<import('../../shared/types').AsrCacheStatus>
+      asrLoadAssets: (
+        tier?: import('../../shared/types').VoiceModelTier
+      ) => Promise<import('../../shared/types').AsrLoadAssetsResult>
       metricsEnabled: () => Promise<boolean>
       metricsMark: (payload: MetricsMarkPayload) => void
       onContentIncoming: (cb: (payload: ContentIncomingPayload) => void) => () => void
@@ -98,6 +115,9 @@ declare global {
       onMaximizeChanged: (cb: (maximized: boolean) => void) => () => void
       onGhostModeChanged: (cb: (ghost: boolean) => void) => () => void
       onUpdateStatusUpdated: (cb: (status: UpdateStatus) => void) => () => void
+      onAsrDownloadProgress: (
+        cb: (progress: import('../../shared/types').AsrDownloadProgress) => void
+      ) => () => void
       getPathForFile: (file: File) => string
     }
   }
@@ -146,6 +166,10 @@ export default function App(): ReactElement {
   const [isMaximized, setIsMaximized] = useState(false)
   const [isGhostMode, setIsGhostMode] = useState(false)
   const [isReaderScrolling, setIsReaderScrolling] = useState(false)
+  const [voiceAnchorWordIndex, setVoiceAnchorWordIndex] = useState(0)
+  const voiceScrollDriverRef = useRef<((targetWordIndex: number | null) => void) | null>(null)
+  const [voiceSyncState, setVoiceSyncState] = useState<VoiceSyncUiState>('idle')
+  const [voiceLastHeard, setVoiceLastHeard] = useState('')
   const [dockScrollEdges, setDockScrollEdges] = useState({ up: false, down: false })
   const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
   const [domTooltip, setDomTooltip] = useState<{
@@ -198,6 +222,11 @@ export default function App(): ReactElement {
   const tabBarRef = useRef<HTMLDivElement | null>(null)
   const hoverLeaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const editTextareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const voiceSyncSessionRef = useRef<VoiceSyncSession | null>(null)
+  const prevTextForVoiceRef = useRef<string>('')
+  const prevTabIdForVoiceRef = useRef<string | null>(null)
+  const textRef = useRef<string>('')
+  const isCurrentStreamingRef = useRef<boolean>(false)
   const cmdSeq = useRef(0)
   const draggingWinRef = useRef(false)
   const resizingEdgeRef = useRef<ResizeEdge | null>(null)
@@ -332,6 +361,7 @@ export default function App(): ReactElement {
   const currentSession = tabs.find((t) => t.id === activeTabId) ?? null
   const currentTabIndex = tabs.findIndex((t) => t.id === activeTabId)
   const text = currentSession?.text ?? ''
+  textRef.current = text
 
   const flushPendingEditSave = useCallback((): void => {
     if (editSaveTimer.current) {
@@ -639,24 +669,21 @@ export default function App(): ReactElement {
     openSessionInTabs(session)
   }, [previousSessionId, tabs, openSessionInTabs, showToast])
 
-  const handleSettingsChange = useCallback(
-    async (patch: Partial<Settings>): Promise<void> => {
-      if (patch.readingMode !== undefined && patch.readingMode !== settings.readingMode) {
+  const handleSettingsChange = useCallback(async (patch: Partial<Settings>): Promise<void> => {
+    setSettings((prev) => {
+      if (patch.readingMode !== undefined && patch.readingMode !== prev.readingMode) {
         modeSwitchStartRef.current = performance.timeOrigin + performance.now()
       }
       const updated: Settings = {
-        ...settings,
+        ...prev,
         ...patch,
-        shortcuts: patch.shortcuts
-          ? { ...settings.shortcuts, ...patch.shortcuts }
-          : settings.shortcuts
+        shortcuts: patch.shortcuts ? { ...prev.shortcuts, ...patch.shortcuts } : prev.shortcuts
       }
-      setSettings(updated)
       applySettingsToDOM(updated)
-      await window.api.settingsSet(patch)
-    },
-    [settings]
-  )
+      return updated
+    })
+    await window.api.settingsSet(patch)
+  }, [])
 
   useEffect(() => {
     const startMs = modeSwitchStartRef.current
@@ -678,6 +705,193 @@ export default function App(): ReactElement {
   const handleToggleLock = useCallback(() => {
     handleSettingsChange({ locked: !settings.locked })
   }, [settings.locked, handleSettingsChange])
+
+  const toggleVoiceSync = useCallback(async (): Promise<void> => {
+    if (settings.voiceSyncEnabled) {
+      await handleSettingsChange({ voiceSyncEnabled: false })
+      showToast('Voice-Sync off')
+      return
+    }
+    try {
+      const status = await window.api.asrStatusGet(settings.voiceModelTier)
+      if (!status.installed) {
+        const label =
+          settings.voiceModelTier === 'high-accuracy'
+            ? 'High-Accuracy Voice Model'
+            : 'Standard (Beta) model'
+        showToast(`Download ${label} in Settings → Audio`)
+        return
+      }
+      await handleSettingsChange({ voiceSyncEnabled: true })
+      showToast('Voice-Sync on')
+    } catch {
+      showToast('Failed to check voice model status')
+    }
+  }, [settings.voiceSyncEnabled, settings.voiceModelTier, handleSettingsChange, showToast])
+
+  const handleToggleVoiceSyncClick = useCallback((): void => {
+    void toggleVoiceSync()
+  }, [toggleVoiceSync])
+
+  const handleVoiceReanchor = useCallback((idx: number): void => {
+    setVoiceAnchorWordIndex(idx)
+    voiceScrollDriverRef.current?.(idx)
+    voiceSyncSessionRef.current?.reanchor(idx)
+  }, [])
+
+  const voiceStopQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const voiceSyncShouldRun =
+    settings.voiceSyncEnabled && !settings.pageMode && settings.readingMode !== 'rsvp'
+
+  useEffect(() => {
+    if (!voiceSyncShouldRun) {
+      const existing = voiceSyncSessionRef.current
+      voiceSyncSessionRef.current = null
+      if (existing) {
+        voiceStopQueueRef.current = voiceStopQueueRef.current.then(() =>
+          existing.stop().catch(() => {})
+        )
+      }
+      setVoiceSyncState('idle')
+      setVoiceLastHeard('')
+      voiceScrollDriverRef.current?.(null)
+      return
+    }
+
+    let cancelled = false
+    const session = new VoiceSyncSession()
+    voiceSyncSessionRef.current = session
+    const bootPlan = computeVoiceScriptUpdate(
+      '',
+      textRef.current,
+      isCurrentStreamingRef.current
+    )
+    const initialBootText = bootPlan.type === 'set' ? bootPlan.scriptText : ''
+    prevTextForVoiceRef.current = bootPlan.nextPrevText
+    prevTabIdForVoiceRef.current = activeTabIdRef.current
+    setVoiceAnchorWordIndex(0)
+    voiceScrollDriverRef.current?.(0)
+    setVoiceLastHeard('')
+    setVoiceSyncState('listening')
+
+    void voiceStopQueueRef.current
+      .then(() => {
+        if (cancelled) return undefined
+        return session.start({
+          scriptText: initialBootText,
+          micDeviceId: settings.voiceMicDeviceId || undefined,
+          acousticMode: settings.voiceAcousticMode,
+          bleedRatio: settings.voiceBleedRatio,
+          nlmsEnabled: settings.voiceNlmsEnabled,
+          browserDspEnabled: settings.voiceBrowserDspEnabled,
+          modelTier: settings.voiceModelTier,
+          onAnchorChange: (idx) => {
+            if (!cancelled) {
+              setVoiceAnchorWordIndex(idx)
+              voiceScrollDriverRef.current?.(idx)
+            }
+          },
+          onScrollTargetChange: (targetWordIdx) => {
+            if (!cancelled) {
+              voiceScrollDriverRef.current?.(targetWordIdx)
+            }
+          },
+          onPartial: (partialText) => {
+            if (!cancelled) setVoiceLastHeard(partialText)
+          },
+          onLevels: (_mic, _loop, gateOpen) => {
+            if (cancelled) return
+            const next: VoiceSyncUiState = gateOpen ? 'listening' : 'gated'
+            setVoiceSyncState((prev) => (prev === next ? prev : next))
+          },
+          onLoopbackDegraded: (reason) => {
+            if (!cancelled) {
+              showToast(`Loopback unavailable (${reason}) — earphones mode`)
+            }
+          },
+          onError: (err) => {
+            if (cancelled) return
+            showToast(`Voice-Sync error: ${err}`)
+            void handleSettingsChange({ voiceSyncEnabled: false })
+          }
+        })
+      })
+      .then((res) => {
+        if (!cancelled && res && textRef.current !== prevTextForVoiceRef.current) {
+          const plan = computeVoiceScriptUpdate(
+            prevTextForVoiceRef.current,
+            textRef.current,
+            isCurrentStreamingRef.current
+          )
+          if (plan.type !== 'noop') {
+            prevTextForVoiceRef.current = plan.nextPrevText
+            if (plan.type === 'append') {
+              session.appendScript(plan.additionalText)
+            } else {
+              session.setScript(plan.scriptText)
+            }
+          }
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return
+        showToast(err instanceof Error ? err.message : 'Voice-Sync failed to start')
+        void handleSettingsChange({ voiceSyncEnabled: false })
+      })
+
+    return () => {
+      cancelled = true
+      if (voiceSyncSessionRef.current === session) {
+        voiceSyncSessionRef.current = null
+      }
+      voiceStopQueueRef.current = voiceStopQueueRef.current.then(() =>
+        session.stop().catch(() => {})
+      )
+    }
+  }, [
+    voiceSyncShouldRun,
+    settings.voiceMicDeviceId,
+    settings.voiceAcousticMode,
+    settings.voiceBleedRatio,
+    settings.voiceNlmsEnabled,
+    settings.voiceBrowserDspEnabled,
+    settings.voiceModelTier,
+    handleSettingsChange,
+    showToast
+  ])
+
+  const isCurrentStreaming =
+    Boolean(currentSession && streamingSessionIds.includes(currentSession.id)) ||
+    (isAiStreaming && activeAiStreamRef.current?.sessionId === currentSession?.id)
+  isCurrentStreamingRef.current = isCurrentStreaming
+
+  useEffect(() => {
+    if (!voiceSyncShouldRun) return
+    const session = voiceSyncSessionRef.current
+    if (!session) return
+
+    if (activeTabId !== prevTabIdForVoiceRef.current) {
+      prevTabIdForVoiceRef.current = activeTabId
+      prevTextForVoiceRef.current = text
+      setVoiceAnchorWordIndex(0)
+      voiceScrollDriverRef.current?.(0)
+      session.setScript(text)
+      return
+    }
+
+    if (text !== prevTextForVoiceRef.current) {
+      const plan = computeVoiceScriptUpdate(prevTextForVoiceRef.current, text, isCurrentStreaming)
+      if (plan.type === 'noop') return
+      prevTextForVoiceRef.current = plan.nextPrevText
+      if (plan.type === 'append') {
+        session.appendScript(plan.additionalText)
+      } else {
+        setVoiceAnchorWordIndex(0)
+        voiceScrollDriverRef.current?.(0)
+        session.setScript(plan.scriptText)
+      }
+    }
+  }, [activeTabId, text, isCurrentStreaming, voiceSyncShouldRun])
 
   const handleOpenFile = useCallback(async (): Promise<void> => {
     const filePath = await window.api.fileOpenDialog()
@@ -807,11 +1021,22 @@ export default function App(): ReactElement {
           cmdSeq.current += 1
           setCommandEvent({ cmd, seq: cmdSeq.current })
           break
+        case 'toggleVoiceSync':
+          void toggleVoiceSync()
+          break
         default:
           break
       }
     },
-    [settings.fontSize, handleToggleLock, handleSettingsChange, handleBack, handleCycleMode, stepAnswer]
+    [
+      settings.fontSize,
+      handleToggleLock,
+      handleSettingsChange,
+      handleBack,
+      handleCycleMode,
+      stepAnswer,
+      toggleVoiceSync
+    ]
   )
 
   // Register push listeners (frame-coalesce mid-stream chunks for smooth 60 FPS rendering)
@@ -1368,6 +1593,9 @@ export default function App(): ReactElement {
           isEditing={isEditing}
           readingMode={settings.readingMode}
           overlay={settings.toolbarMode === 'hover'}
+          voiceSyncEnabled={settings.voiceSyncEnabled}
+          voiceSyncState={voiceSyncState}
+          onToggleVoiceSync={handleToggleVoiceSyncClick}
           onCycleMode={handleCycleMode}
           onTogglePrompt={() => {
             if (isEditing) exitEditMode()
@@ -1596,11 +1824,12 @@ export default function App(): ReactElement {
             tabCount={tabs.length}
             compactMode={isCompactShell}
             compactHovered={showToolbar}
-            isStreaming={
-              Boolean(currentSession && streamingSessionIds.includes(currentSession.id)) ||
-              (isAiStreaming && activeAiStreamRef.current?.sessionId === currentSession?.id)
-            }
+            isStreaming={isCurrentStreaming}
             commandEvent={commandEvent}
+            voiceSyncEnabled={settings.voiceSyncEnabled}
+            voiceAnchorWordIndex={voiceAnchorWordIndex}
+            voiceScrollDriverRef={voiceScrollDriverRef}
+            onVoiceReanchor={settings.voiceSyncEnabled ? handleVoiceReanchor : undefined}
             onSentenceChange={handleSentenceChange}
             onStepAnswer={stepAnswer}
             onSettingsChange={handleSettingsChange}
@@ -1616,6 +1845,8 @@ export default function App(): ReactElement {
             onChange={handleSettingsChange}
             onClose={() => setShowSettings(false)}
             showToast={showToast}
+            voiceSyncState={voiceSyncState}
+            voiceLastHeard={voiceLastHeard}
             onSelectSession={async (id) => {
               const s = await window.api.sessionLoad(id)
               if (s) openSessionInTabs(s)
@@ -1770,6 +2001,15 @@ export default function App(): ReactElement {
                 onClick={handleCycleMode}
               >
                 <IconMode mode={settings.readingMode} size={14} />
+              </button>
+              <button
+                type="button"
+                className={`ext-dock-btn${settings.voiceSyncEnabled ? ` voice-${voiceSyncState}` : ''}`}
+                data-tooltip="Voice Sync (Beta) — offline voice scrolling"
+                aria-label={settings.voiceSyncEnabled ? 'Disable voice sync' : 'Enable voice sync'}
+                onClick={() => void toggleVoiceSync()}
+              >
+                <IconMic size={14} />
               </button>
               <button
                 type="button"

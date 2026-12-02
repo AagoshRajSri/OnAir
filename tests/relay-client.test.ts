@@ -1,3 +1,4 @@
+import { createServer, type Socket } from 'net'
 import { afterEach, describe, expect, it } from 'vitest'
 import { WebSocketServer, WebSocket } from 'ws'
 import { RelayClient, type RelayClientStatus } from '../src/main/relay-client'
@@ -263,6 +264,49 @@ describe('RelayClient (M5 E2E & lifecycle)', () => {
 
     await waitForCondition(() => client.getStatus().remoteState === 'error')
     expect(client.getStatus().remoteError).toBe('Room full')
+  })
+
+  it('terminates a CONNECTING socket on handshake timeout without throwing uncaught exceptions', async () => {
+    const tcpSockets: Socket[] = []
+    const blackHole = createServer((sock) => {
+      tcpSockets.push(sock)
+    })
+    await new Promise<void>((resolve) => blackHole.listen(0, '127.0.0.1', resolve))
+    const addr = blackHole.address()
+    const port = typeof addr === 'object' && addr !== null ? addr.port : 0
+
+    const uncaught: Error[] = []
+    const onUncaught = (err: Error): void => {
+      uncaught.push(err)
+    }
+    process.on('uncaughtException', onUncaught)
+
+    try {
+      const { pairingCode } = generatePairingCode()
+      const client = new RelayClient(
+        {
+          relayUrl: `http://127.0.0.1:${port}`,
+          pairingCode,
+          handshakeTimeoutMs: 60
+        },
+        { onContent: () => {} }
+      )
+      clients.push(client)
+      await client.start()
+
+      await waitForCondition(() => client.getStatus().remoteState === 'reconnecting')
+      expect(client.getStatus().remoteError).toBe('Connection timed out')
+
+      // Allow any async socket error/close events from ws.terminate() to flush
+      await new Promise((r) => setTimeout(r, 80))
+      expect(uncaught).toEqual([])
+    } finally {
+      process.off('uncaughtException', onUncaught)
+      for (const s of tcpSockets) {
+        s.destroy()
+      }
+      await new Promise<void>((resolve) => blackHole.close(() => resolve()))
+    }
   })
 })
 

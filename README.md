@@ -107,6 +107,23 @@ npx wrangler login && npx wrangler deploy
 - **DPAPI Encrypted Key Storage (`src/main/secrets.ts`)**:
   - Cloud API keys are encrypted at rest via Electron `safeStorage` (Windows DPAPI) in `userData/secrets.enc`. Write-only inputs in **AI & Speed Engine** Settings display `"Saved (encrypted)"` + **Clear** without ever reading raw keys back into the renderer.
 
+### Voice-Synced Auto-Scrolling & Two-Channel Audio Isolation (v1.3.0)
+- **Tiered 100% Offline Speech Recognition (`sherpa-onnx` WASM)**:
+  - **Standard (Beta)**: Kroko Community English Zipformer2 (`zipformer-en-kroko-2025-08-06`, on-demand download from Hugging Face with atomic `.tmp` + SHA-256 verification). Includes attribution to `Banafo/Kroko-ASR` under **CC-BY-SA-4.0**.
+  - **High-Accuracy Voice Model**: LibriSpeech + GigaSpeech Zipformer (`zipformer-en-2023-06-21`, int8 quantized, **Apache-2.0** license) with an automatic post-download CPU self-benchmark (`RTF <= 0.55`, `P95 <= 180 ms` gate) and one-click fallback warning to Standard if a host CPU is too slow.
+- **Two-Channel Audio Isolation & Cross-Talk Bleed Gating**:
+  - **Channel B (Physical Microphone)**: Captured at hardware sample rate (browser NS/AGC enabled by default for laptop mics, toggleable off for studio/USB mics in **Settings → Audio → Experimental**) and downsampled off-thread in a self-contained Blob `AudioWorklet` using a **71-tap Kaiser polyphase FIR decimator** (`48 → 16 kHz`) or **8th-order Butterworth IIR fallback** (44.1 / arbitrary rates).
+  - **Channel A (WASAPI System Loopback)**: Lazily armed in the main process (`desktopCapturer` zero-size thumbnail + `setDisplayMediaRequestHandler`, disarmed on disable, `before-quit`, navigation, and window destroy), feeding an asymmetric attack/release EMA (`mic` attack `0.40` / release `0.10`, `loopback` attack `0.35` / release `0.12`) + Schmitt-trigger hysteresis `CrosstalkGate` plus an opt-in experimental NLMS bleed suppressor.
+  - **Chrome Extension Strict Isolation Guard**: Read-only `audio-guard` popup check detects virtual audio cables without injecting into pages.
+- **Silero VAD v5 & Epoch-Guarded Streaming Pipeline**:
+  - Dedicated classic Blob Worker runs Silero VAD v5 (`silero-vad-v5-v1.13.6`) with a **320 ms** pre-speech ring buffer (`10` frames) and **192 ms** post-speech hangover (`6` frames), plus `700 ms` flush zero-padding verified empirically across both WASM models. Brief mid-utterance gate dips pause audio forwarding cleanly instead of prematurely resetting the live ASR stream (`45`-frame sustained threshold), while monotonic `epoch` IDs filter stale pre-reset/pre-scroll ASR replies.
+- **Wide-Window Self-Recovery & Progressive `CSS.highlights` Read-Trail**:
+  - `VoiceAligner` matches live cumulative partials (`modified_beam_search` + script-conditioned BPE hotwords) monotonically with `>= 2`-hit forward jump guards, secondary streak protection, shrinking-prefix rewind, `5`-miss **80-word wide-window self-recovery** (`2` hits clean / `3` hits active loopback), and symmetrical Markdown DOM parity (numbers, ordinals, 4-digit years, units, contractions, curly apostrophes, hyphens/slashes/underscores, `[label](url)` links, and `![alt](url)` images).
+  - Highlighting uses Chromium's native `CSS.highlights` API (`onair-voice-read` + `onair-voice-word`, `color-mix()` Bionic-safe dimming, zero `<span>` word wrapping), paired with UTF-16 surrogate pair & `mirrorY` (`scaleY(-1)`) Y-coordinate resolution.
+  - **Kick-free imperative PD velocity scroller**: Derivative-on-measurement (`-KD * velocity`, `KP = 3.0`, `KD = 0.18`, `SMOOTH_HZ = 12`, `DEAD_PX = 1.5`) driven at 30 Hz via an imperative callback ref (`0` React re-renders during coasting), with empty-to-loaded container rebinding and one-click handoff from Voice-Sync to continuous timed scrolling via the bottom-right **Scroll** button.
+- **Main-Process Stability & Relay Hardening**:
+  - Guarded `ws` socket error/timeout disposal (`CONNECTING` terminate safety) in `RelayClient`, IPv6 `[::1]` loopback support in `relay-crypto`, serialized `bridge-runtime` lifecycle operations, atomic uniquely-named settings/session writes with `flushSettings()` waiter resolution, and safe stream reader cancellation on AI abort.
+
 ---
 
 ## Security Architecture
@@ -120,6 +137,7 @@ npx wrangler login && npx wrangler deploy
 | **Attack Rejection** | Fast fail | WebSocket code `1008` issued immediately on auth failure, origin mismatch, or invalid handshake |
 | **Extension Scope** | Least privilege | Manifest V3 permissions restricted to `["contextMenus", "storage", "alarms"]`; no wildcards or broad hosts |
 | **AI Network Boundary** | Main process only | All HTTP/SSE/NDJSON requests execute solely in `src/main/ai/`; renderer & preload stay 100% offline |
+| **Voice & Model Downloads** | Zero bundled models; main-process SHA-256 verified | Models and Silero VAD download on demand strictly in `src/main/asr-assets.ts` with `.tmp` + SHA-256 verification and atomic rename; zero `.onnx`/`.wasm` files or native `.node` voice addons ship in the installer; zero `fetch`/`XMLHttpRequest`/`WebSocket`/`sendBeacon` calls in renderer/preload/built renderer JS; zero idle CPU/RAM overhead when Voice-Sync is OFF |
 | **API Key Storage** | DPAPI encrypted | Secrets encrypted at rest in `userData/secrets.enc` via `safeStorage`; renderer only queries `secretsHasKey` boolean |
 | **Screen Capture** | Excluded (`WDA_EXCLUDEFROMCAPTURE`) | `setContentProtection(true)` + `skipTaskbar: true` default on across lifecycle & display hooks; Ghost Mode (`Ctrl+Alt+G`) click-through + `data-capture-protected` cursor lock; zero external popup HWNDs (`ContextMenu`, selects, color pickers, tooltips rendered in-DOM) |
 
@@ -144,13 +162,13 @@ npm run lint
 # Run TypeScript type check across all targets (app, node, extension)
 npm run typecheck
 
-# Run full Vitest test suite (133 tests)
+# Run full Vitest test suite (249 tests across 30 suites)
 npm test
 
 # Build production bundles
 npm run build
 
-# Package Windows NSIS Installer (dist/OnAir Setup 1.2.0.exe + latest.yml + .blockmap)
+# Package Windows NSIS Installer (dist/OnAir Setup 1.3.0.exe + latest.yml + .blockmap)
 npm run build:win
 ```
 
@@ -181,15 +199,15 @@ Measured directly on the packaged build (`dist/win-unpacked/OnAir.exe`, Electron
 
 | Metric | Workload | Measured Trials | Median | P95 | Min / Max | Spec Target |
 |---|---|---:|---:|---:|---:|---|
-| `show-window` | Hide $\rightarrow$ Show (`win.show()`) | 31 | **3.367 ms** | **5.963 ms** | 1.457 / 6.923 ms | Median `< 300 ms` |
-| `clipboard-transfer` | ~1,000 chars | 30 | **24.657 ms** | **33.219 ms** | 2.299 / 33.628 ms | Median `< 200 ms` |
-| `clipboard-transfer` | ~50,000 chars | 30 | **26.051 ms** | **33.732 ms** | 7.408 / 34.587 ms | Median `< 200 ms` |
-| `content-display` | ~1,000 chars | 30 | **23.450 ms** | **32.100 ms** | 1.300 / 32.700 ms | Median `< 100 ms` |
-| `content-display` | ~50,000 chars | 30 | **24.700 ms** | **32.500 ms** | 6.100 / 33.000 ms | Median `< 100 ms` |
-| `theme-switch` | Theme swatch (~50k chars) | 30 | **25.100 ms** | **32.400 ms** | 17.400 / 32.600 ms | Median `< 100 ms` |
-| `session-switch` | ~100,000 chars | 30 | **22.250 ms** | **34.200 ms** | 19.100 / 34.400 ms | Median `< 300 ms` |
-| `Smoothness` | 10 s auto-scroll @ speed `200` | 10 s run | **60.057 FPS** avg | **0.0%** > 33 ms | — | $\ge$ 55 FPS, $\le$ 1% > 33 ms |
-| `Idle memory` | 60 s idle, 4 processes (no flags) | 4 procs | **107.58 MB** *(Task Mgr)* | — | 195.86 MB private commit / 361.48 MB total WS | Proposed `< 250 MB` |
+| `show-window` | Hide $\rightarrow$ Show (`win.show()`) | 31 | **4.813 ms** | **6.939 ms** | 2.504 / 7.040 ms | Median `< 300 ms` |
+| `clipboard-transfer` | ~1,000 chars | 30 | **27.737 ms** | **31.162 ms** | 5.037 / 34.943 ms | Median `< 200 ms` |
+| `clipboard-transfer` | ~50,000 chars | 30 | **17.986 ms** | **28.844 ms** | 12.363 / 34.646 ms | Median `< 200 ms` |
+| `content-display` | ~1,000 chars | 30 | **26.650 ms** | **30.200 ms** | 4.100 / 34.000 ms | Median `< 100 ms` |
+| `content-display` | ~50,000 chars | 30 | **16.550 ms** | **26.200 ms** | 11.300 / 27.200 ms | Median `< 100 ms` |
+| `theme-switch` | Theme swatch (~50k chars) | 30 | **23.050 ms** | **26.900 ms** | 17.500 / 27.300 ms | Median `< 100 ms` |
+| `session-switch` | ~100,000 chars | 30 | **27.900 ms** | **35.100 ms** | 20.600 / 35.100 ms | Median `< 300 ms` |
+| `Smoothness` | 10 s auto-scroll @ speed `200` | 10 s run | **60.056 FPS** avg | **0.0%** > 33 ms | — | $\ge$ 55 FPS, $\le$ 1% > 33 ms |
+| `Idle memory` | 60 s idle, 4 processes (no flags) | 4 procs | **108.79 MB** *(Task Mgr)* | — | 198.02 MB private commit / 391.42 MB total WS | Proposed `< 250 MB` |
 
 *(Task Manager's `Memory` metric sums `WorkingSetPrivate` across all 4 `OnAir.exe` processes without double-counting shared Chromium binaries. Note on measurement path: synthetic `WM_HOTKEY` global keystrokes are isolated in non-interactive Windows shells, so `scripts/verify-phase1-s9.mjs` invokes `window.api.windowApply({ hidden })` and `window.api.clipboardImport()` over CDP after real Windows clipboard updates; this bypasses OS `WM_HOTKEY` queue dispatch before `metrics.start()` and converges on the identical `win.show()` -> `win.on('show')` and `importFromClipboard()` -> double-`rAF` pipelines.)*
 
@@ -229,12 +247,22 @@ Measured directly on the packaged Electron build (`dist/win-unpacked/OnAir.exe`)
 
 ---
 
+### 4. Voice-Sync DSP, VAD & Offline WASM Performance (v1.3.0)
+- **48 → 16 kHz Polyphase FIR Decimator** (`71`-tap Kaiser): **`0.00 dB`** passband gain @ 1 kHz; **`71.5–82.2 dB`** alias attenuation across 11–15 kHz (`[81.6, 71.5, 74.0, 82.2] dB`).
+- **44.1 → 16 kHz Butterworth Fallback** (8th-order IIR): **`-0.01 dB`** passband gain @ 1 kHz; **`49.8–93.0 dB`** alias attenuation across 11–15 kHz (`[49.8, 60.0, 81.4, 93.0] dB`).
+- **Silero VAD v5 Noise Immunity**: **`0.0%`** false speech triggers (`0 / 156` frames over 5 s synthetic 60/120 Hz + broadband noise).
+- **Real WASM CPU Decode Speed (`modified_beam_search` + hotwords, 5 s 16 kHz stream in Node.js VM)**:
+  - **Standard (`zipformer-en-kroko-2025-08-06`)**: **`0.086 RTF`** (~11.6× faster than real-time).
+  - **High-Accuracy (`zipformer-en-2023-06-21-int8`)**: **`0.171 RTF`** (~5.9× faster than real-time), **`50.6 ms`** P95 chunk latency (`<= 0.55 RTF` / `<= 180 ms` hardware gate).
+
+---
+
 ## Test Coverage Summary
 
-OnAir maintains **133 automated tests across 20 test suites** (100% passing):
+OnAir maintains **249 automated tests across 30 test suites** (100% passing):
 
 1. **`tests/normalize.test.ts`** (10 tests): CRLF/CR normalization, NUL stripping, trailing whitespace trimming, newline collapsing, edit mode constraints.
-2. **`tests/storage.test.ts`** (8 tests): Session history pruning, 7-day retention limit, 20-session cap, sort order integrity, default settings (`streamOnlyNew`, `autoScrollOnStream`, `alwaysOpenAtTopCenter`, `defaultBounds`).
+2. **`tests/storage.test.ts`** (9 tests): Session history pruning, 7-day retention limit, 20-session cap, sort order integrity, overlapping `flushSettings()` resolution, session ID traversal guards, and Voice-Sync settings clamping.
 3. **`tests/themes.test.ts`** (4 tests): WCAG AAA contrast ratio mathematical verification for all presets (Obsidian, Slate, OLED Black $\ge 18:1$).
 4. **`tests/metrics.test.ts`** (4 tests): Trial counter persistence across restarts, metric file parsing, disabled state handling, Phase 3 local vs AI metric recording.
 5. **`tests/sentences.test.ts`** (11 tests): `Intl.Segmenter` splitting, paragraph indexing, directional paragraph navigation, sentence clamping on text shrinkage.
@@ -248,8 +276,18 @@ OnAir maintains **133 automated tests across 20 test suites** (100% passing):
 13. **`tests/optics-reflow.test.ts`** (9 tests): Smart PDF/copy soft-wrap recovery (`reflowWrappedText`), heading & `Key: Value` preservation, speech duration telemetry, viewport-responsive & compact optical font scaling (`computeStageOptics`), dark-polarity tracking, dynamic RSVP sizing, and `AutoScroller` frame clamping & streaming overflow lifecycle.
 14. **`tests/window-bounds.test.ts`** (3 tests): Camera top-center placement (`computeTopCenterBounds`), secondary monitor workArea clamping, and custom `defaultBounds` resolution (`resolveDefaultBounds`).
 15. **`tests/window-protection.test.ts`** (10 tests): `setContentProtection(true)` + `skipTaskbar: true` pre-show enforcement, `ready-to-show`/`restore`/display-change re-assertion, protected hide-on-minimize routing, unified `showReaderWindow()`/`hideReaderWindow()` recovery without `setSkipTaskbar` churn, `--hidden` startup suppression, packaged-only `openAtLogin` login-item sync, Ghost Mode pass-through & anti-lockout guards, DPI-safe keyboard resize/preset clamping, and conflict-free global shortcut registration (`Ctrl+Alt+G`, `W`, `Home`, `Shift+Arrows`, `S`, `P`).
-16. **`tests/ui-compact.test.ts`** (6 tests): Unified `16×16` SVG `Icons` rendering without Unicode/emoji fallbacks across `Toolbar`, `Reader`, `RsvpView`, and `PromptBar`; `Scroll` label auto-hiding under `380px`; left-only scrollable toolbars with hidden scrollbars, fade-edge scroll cues, and enlarged small-window dock icons; and left-edge `.ghost-edge-glow` overlay replacing `.ghost-pill`.
+16. **`tests/ui-compact.test.ts`** (8 tests): Unified `16×16` SVG `Icons` rendering without Unicode/emoji fallbacks across `Toolbar`, `Reader`, `RsvpView`, and `PromptBar`; `Scroll` label auto-hiding under `380px`; left-only scrollable toolbars with hidden scrollbars, fade-edge scroll cues, and enlarged small-window dock icons; left-edge `.ghost-edge-glow`; `Profiler` verification of `0` React re-renders during 30 Hz imperative coasting; empty-to-script Voice-Sync rebinding; and bottom-right `Scroll` handoff.
 17. **`tests/relay-crypto.test.ts`** (5 tests): `OA1.<roomId>.<secret>` pairing code encoding/decoding, HKDF-SHA256 + AES-256-GCM round-trip, AAD tamper rejection, and wrong-key rejection.
 18. **`relay/tests/relay.test.ts`** (3 tests): Cloudflare Durable Object `RelayRoom` capacity caps, role isolation (`sender ↔ receiver`), and `256 KiB` frame size enforcement.
-19. **`tests/relay-client.test.ts`** (4 tests): Main-process E2EE relay client decryption, content forwarding, monotonic replay rejection, and encrypted welcome/config reply.
+19. **`tests/relay-client.test.ts`** (5 tests): Main-process E2EE relay client decryption, content forwarding, monotonic replay rejection, encrypted welcome/config reply, and safe `CONNECTING` socket termination from timeout callbacks without uncaught exceptions.
 20. **`tests/updater.test.ts`** (4 tests): Dev-mode `!app.isPackaged` no-op guard, `checking → available → downloading → downloaded` state transitions, error handling, and `quitAndInstall(false, true)` handoff.
+21. **`tests/dsp-filters.test.ts`** (4 tests): 48 → 16 kHz Kaiser FIR passband/stopband attenuation, 44.1 → 16 kHz Butterworth chunked continuity, and identical `getDspFiltersSource()` execution.
+22. **`tests/audio-loopback.test.ts`** (7 tests): Lazy WASAPI `setDisplayMediaRequestHandler` arming/disarming, empty source fallback, and teardown safety across exit paths.
+23. **`extension/tests/audio-guard.test.ts`** (8 tests): Virtual audio cable detection and pre-permission empty-label handling.
+24. **`tests/asr-assets.test.ts`** (6 tests): Independent Standard & High-Accuracy tier manifests sharing Silero VAD v5, atomic `.tmp` streaming + SHA-256 verification + rename, cancellation, and structured cache error reporting.
+25. **`tests/vad-gate.test.ts`** (5 tests): `RingBuffer` capacity/drain semantics and `VadHangover` (`10`-frame pre-speech ring, `6`-frame hangover expiry, speech resumption).
+26. **`tests/hotwords.test.ts`** (4 tests): Script proper-noun/camelCase/acronym hotword extraction and BPE `tokens.txt` encoding validation.
+27. **`tests/voice-aligner.test.ts`** (43 tests): Monotonic window alignment, `2–5` char acronym guards, ALL-CAPS ASR support, stream-end / chunk-1 holdback, final-word dimming, lookbehind removal, `>= 2`-hit jump gating, tail-revision / graduation dedup, `5`-miss wide-window self-recovery, streak protection, `modified_beam_search` prefix shrink/rewind, Markdown/link/image/year/unit/contraction DOM parity, WPS coasting, and `CrosstalkGate` asymmetric EMA + hysteresis.
+28. **`tests/voice-sync-session.test.ts`** (12 tests): Lazy worker boot, audio gating, hotword injection, monotonic `epoch` reply filtering, brief vs sustained `CrosstalkGate` dip decoupling, tier switching, `AsrBenchmarkController` pass/fail thresholds, and `VoiceCaptureController` WebRTC DSP defaults.
+29. **`tests/autoscroll-pd.test.ts`** (13 tests): Voice PD convergence, `<= 1.5 px` deadzone, `400 px/s` clamping, kick-free zero-overshoot step response, manual scroll cooldown & re-anchoring, `startVoice` container rebinding, and sub-pixel accumulator precision.
+30. **`tests/word-y-mapper.test.ts`** (10 tests): Character offset scanning, `Range.getBoundingClientRect()` focus alignment, binary-search re-anchoring, UTF-16 surrogate pairs, `mirrorY` flip transform, Bionic split-node spanning, progressive read-trail + completed dimming, and Markdown link/image offset parity.

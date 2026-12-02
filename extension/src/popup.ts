@@ -67,10 +67,54 @@ async function initPopup(): Promise<void> {
   const saveBtn = document.getElementById('save-btn') as HTMLButtonElement
   const feedback = document.getElementById('feedback') as HTMLElement
   const errorBox = document.getElementById('error-box') as HTMLElement
+  const guardToggle = document.getElementById('guard-toggle') as HTMLInputElement
+  const guardStatus = document.getElementById('guard-status') as HTMLElement
 
   const activeTab = await getActiveTab()
   const activeTabId = activeTab?.id
   const siteLabel = getSupportedSiteLabel(activeTab?.url)
+
+  const storedGuard = await chrome.storage.local.get({ strictIsolationGuard: false })
+  let strictIsolationGuard = Boolean(storedGuard.strictIsolationGuard)
+  guardToggle.checked = strictIsolationGuard
+
+  const updateGuardCheck = async (contentAttached: boolean): Promise<void> => {
+    if (!strictIsolationGuard) {
+      guardStatus.hidden = true
+      return
+    }
+    if (!siteLabel || activeTabId === undefined || !contentAttached) {
+      guardStatus.className = 'guard-note'
+      guardStatus.textContent = 'Open an active ChatGPT or Claude tab to inspect audio devices.'
+      guardStatus.hidden = false
+      return
+    }
+    try {
+      const res = (await chrome.tabs.sendMessage(activeTabId, {
+        type: 'check-audio-devices'
+      })) as { hasPermission?: boolean; hasVirtualCable?: boolean; matchedDevice?: string | null } | undefined
+      if (!res || !res.hasPermission) {
+        guardStatus.className = 'guard-note'
+        guardStatus.textContent = 'Waiting for Live Voice mic permission'
+        guardStatus.hidden = false
+        return
+      }
+      if (res.hasVirtualCable) {
+        guardStatus.className = 'guard-note ok'
+        guardStatus.textContent = `Virtual loopback detected (${res.matchedDevice ?? 'virtual cable'}).`
+        guardStatus.hidden = false
+        return
+      }
+      guardStatus.className = 'guard-note warn'
+      guardStatus.textContent =
+        'No virtual loopback device detected (CABLE Output / VoiceMeeter / BlackHole / Stereo Mix / VB-Audio). Using a physical mic here may cause AI self-interruption.'
+      guardStatus.hidden = false
+    } catch {
+      guardStatus.className = 'guard-note'
+      guardStatus.textContent = 'Waiting for Live Voice mic permission'
+      guardStatus.hidden = false
+    }
+  }
 
   let fieldsInitialized = false
   let setupExpandedUserChoice: boolean | null = null
@@ -194,6 +238,8 @@ async function initPopup(): Promise<void> {
     } else {
       statsText.textContent = 'Right-click selection → Send to reader'
     }
+
+    void updateGuardCheck(state.contentAttached)
   }
 
   const refresh = async (): Promise<void> => {
@@ -243,6 +289,11 @@ async function initPopup(): Promise<void> {
       .sendMessage({ type: 'popup-set-tab-enabled', tabId: activeTabId, enabled })
       .then(() => refresh())
       .catch(() => {})
+  })
+
+  guardToggle.addEventListener('change', () => {
+    strictIsolationGuard = guardToggle.checked
+    void chrome.storage.local.set({ strictIsolationGuard }).then(() => refresh())
   })
 
   sendLatestBtn.addEventListener('click', () => {

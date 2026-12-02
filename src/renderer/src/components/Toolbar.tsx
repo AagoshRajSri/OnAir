@@ -8,6 +8,7 @@ import {
   IconFolder,
   IconLock,
   IconMaximize,
+  IconMic,
   IconMinimize,
   IconMode,
   IconSettings,
@@ -15,11 +16,16 @@ import {
   IconTopCenter
 } from './Icons'
 
+export type VoiceSyncUiState = 'idle' | 'listening' | 'gated' | 'paused'
+
 interface ToolbarProps {
   locked: boolean
   isEditing: boolean
   readingMode: ReadingMode
   overlay?: boolean
+  voiceSyncEnabled?: boolean
+  voiceSyncState?: VoiceSyncUiState
+  onToggleVoiceSync?: () => void
   onCycleMode: () => void
   onTogglePrompt: () => void
   onOpenFile: () => void
@@ -45,6 +51,9 @@ export default function Toolbar({
   isEditing,
   readingMode,
   overlay = false,
+  voiceSyncEnabled = false,
+  voiceSyncState = 'idle',
+  onToggleVoiceSync,
   onCycleMode,
   onTogglePrompt,
   onOpenFile,
@@ -162,6 +171,18 @@ export default function Toolbar({
         </button>
 
         <div className="tb-sep" />
+
+        {onToggleVoiceSync && (
+          <button
+            onClick={onToggleVoiceSync}
+            className={voiceSyncEnabled ? `voice-${voiceSyncState}` : ''}
+            aria-label={voiceSyncEnabled ? 'Disable voice sync' : 'Enable voice sync'}
+            data-tooltip="Voice Sync (Beta) — offline voice scrolling"
+          >
+            <IconMic />
+            <span className="tb-label">Voice</span>
+          </button>
+        )}
 
         <button onClick={onSettings} aria-label="Settings" data-tooltip="Settings">
           <IconSettings />

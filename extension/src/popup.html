@@ -409,6 +409,29 @@
         font-size: 10px;
         margin-top: 7px;
       }
+
+      .guard-note {
+        margin-top: 7px;
+        padding: 5px 7px;
+        border-radius: 5px;
+        font-size: 10px;
+        line-height: 1.35;
+        color: var(--ui-text-muted);
+        background: rgba(255, 255, 255, 0.04);
+        border: 1px solid var(--ui-border);
+      }
+
+      .guard-note.ok {
+        color: var(--ui-ok);
+        background: var(--ui-ok-dim);
+        border-color: rgba(74, 222, 128, 0.25);
+      }
+
+      .guard-note.warn {
+        color: var(--ui-accent);
+        background: rgba(245, 158, 11, 0.12);
+        border-color: rgba(245, 158, 11, 0.3);
+      }
     </style>
   </head>
   <body>
@@ -444,6 +467,22 @@
           Send latest
         </button>
       </div>
+    </div>
+
+    <div class="card">
+      <div class="row">
+        <div style="min-width: 0">
+          <div class="mirror-title">
+            <span>Strict Isolation Guard</span>
+          </div>
+          <div class="subtext">Warn if no virtual loopback mic is visible</div>
+        </div>
+        <label class="toggle" title="Check for virtual loopback device on active tab">
+          <input id="guard-toggle" type="checkbox" />
+          <span class="toggle-track"><span class="toggle-thumb"></span></span>
+        </label>
+      </div>
+      <div id="guard-status" class="guard-note" hidden></div>
     </div>
 
     <div class="card">

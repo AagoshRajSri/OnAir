@@ -189,7 +189,6 @@ export async function runAiStream(
   // Cancel any existing stream cleanly before starting
   abortAiStream()
 
-  const adapter = getProviderAdapter(req.provider)
   const controller = new AbortController()
 
   let closed = false
@@ -295,6 +294,7 @@ export async function runAiStream(
   activeStreams.set(req.streamId, { controller, abortNow })
 
   try {
+    const adapter = getProviderAdapter(req.provider)
     const apiKey = adapter.requiresApiKey ? await getApiKey(req.provider) : null
     if (aborted) return
 
@@ -319,6 +319,7 @@ export async function runAiStream(
 
     if (!response.ok) {
       const errBody = await response.text().catch(() => '')
+      if (aborted || closed) return
       const msg = formatHttpError(response.status, req.provider, req.model, errBody)
       closed = true
       activeStreams.delete(req.streamId)
@@ -352,18 +353,25 @@ export async function runAiStream(
       }
     })
 
-    while (!aborted && !streamDoneFlag) {
-      const { value, done } = await reader.read()
-      if (aborted) {
+    let streamFinished = false
+    try {
+      while (!aborted && !streamDoneFlag) {
+        const { value, done } = await reader.read()
+        if (aborted) {
+          break
+        }
+        if (done) {
+          streamFinished = true
+          parser.flush()
+          break
+        }
+        if (value) {
+          parser.pushBytes(value)
+        }
+      }
+    } finally {
+      if (!streamFinished) {
         await reader.cancel().catch(() => {})
-        break
-      }
-      if (done) {
-        parser.flush()
-        break
-      }
-      if (value) {
-        parser.pushBytes(value)
       }
     }
 

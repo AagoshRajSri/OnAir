@@ -96,6 +96,9 @@ let remoteRoomId = ''
 let remoteOutgoingSeq = 0
 let remoteReceiverOnline = false
 let lastRemoteIncomingSeq = -1
+let activeWsUrl = ''
+let connectPromise: Promise<void> | null = null
+let relaySendQueue: Promise<void> = Promise.resolve()
 
 function isActiveModeConfigured(cfg: StorageConfig = activeConfig): boolean {
   if (cfg.bridgeMode === 'remote') {
@@ -306,34 +309,50 @@ function scheduleReconnect(): void {
   })
 }
 
-async function sendRelayEncrypted(ws: WebSocket, payload: RelayPlaintextMessage): Promise<void> {
-  if (ws.readyState !== WebSocket.OPEN || !remoteKey || !remoteRoomId) {
-    throw new Error('Remote relay socket not ready')
-  }
-  remoteOutgoingSeq += 1
-  const envelope = await encryptRelayEnvelope({
-    key: remoteKey,
-    roomId: remoteRoomId,
-    role: 'sender',
-    sid: senderSid,
-    seq: remoteOutgoingSeq,
-    payload
-  })
-  if (ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify(envelope))
-  }
+function sendRelayEncrypted(ws: WebSocket, payload: RelayPlaintextMessage): Promise<void> {
+  const next = relaySendQueue
+    .catch(() => {})
+    .then(async () => {
+      if (ws !== socket || ws.readyState !== WebSocket.OPEN || !remoteKey || !remoteRoomId) {
+        throw new Error('Remote relay socket not ready')
+      }
+      const seq = ++remoteOutgoingSeq
+      const envelope = await encryptRelayEnvelope({
+        key: remoteKey,
+        roomId: remoteRoomId,
+        role: 'sender',
+        sid: senderSid,
+        seq,
+        payload
+      })
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify(envelope))
+      }
+    })
+  relaySendQueue = next.catch(() => {})
+  return next
 }
 
 async function connectWebSocket(): Promise<void> {
+  if (connectPromise) return connectPromise
+  connectPromise = performConnectWebSocket().finally(() => {
+    connectPromise = null
+  })
+  return connectPromise
+}
+
+async function performConnectWebSocket(): Promise<void> {
   await loadConfig()
   const isRemote = activeConfig.bridgeMode === 'remote'
 
   let wsUrl = ''
+  let parsedRemoteCode: ReturnType<typeof parsePairingCode> = null
   if (isRemote) {
     const normalizedUrl = normalizeRelayUrl(activeConfig.remoteRelayUrl)
-    const parsedCode = parsePairingCode(activeConfig.remotePairingCode)
-    if (!normalizedUrl || !parsedCode) {
+    parsedRemoteCode = parsePairingCode(activeConfig.remotePairingCode)
+    if (!normalizedUrl || !parsedRemoteCode) {
       disconnectSocket()
+      activeWsUrl = ''
       lastError = connectInitiatedByUser
         ? !normalizedUrl
           ? 'Enter a valid Relay Worker URL (https:// or wss://).'
@@ -342,15 +361,11 @@ async function connectWebSocket(): Promise<void> {
       rejectedAuth = false
       return
     }
-    remoteKey = await deriveRoomAesKey(parsedCode.roomId, parsedCode.secretBytes)
-    remoteRoomId = parsedCode.roomId
-    remoteOutgoingSeq = 0
-    lastRemoteIncomingSeq = -1
-    remoteReceiverOnline = false
-    wsUrl = `${buildRoomWsUrl(normalizedUrl, parsedCode.roomId, 'sender')}&sid=${encodeURIComponent(senderSid)}`
+    wsUrl = `${buildRoomWsUrl(normalizedUrl, parsedRemoteCode.roomId, 'sender')}&sid=${encodeURIComponent(senderSid)}`
   } else {
     if (!activeConfig.bridgeToken) {
       disconnectSocket()
+      activeWsUrl = ''
       lastError = null
       rejectedAuth = false
       return
@@ -358,7 +373,11 @@ async function connectWebSocket(): Promise<void> {
     wsUrl = `ws://127.0.0.1:${activeConfig.bridgePort}`
   }
 
-  if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)) {
+  if (
+    socket &&
+    activeWsUrl === wsUrl &&
+    (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)
+  ) {
     // Check for zombie: OPEN but no pong for >35s
     if (socket.readyState === WebSocket.OPEN && lastPongAt > 0 && Date.now() - lastPongAt > 35_000) {
       disconnectSocket()
@@ -367,6 +386,19 @@ async function connectWebSocket(): Promise<void> {
     }
     return
   }
+
+  if (socket) {
+    disconnectSocket()
+  }
+
+  if (isRemote && parsedRemoteCode) {
+    remoteKey = await deriveRoomAesKey(parsedRemoteCode.roomId, parsedRemoteCode.secretBytes)
+    remoteRoomId = parsedRemoteCode.roomId
+    remoteOutgoingSeq = 0
+    lastRemoteIncomingSeq = -1
+    remoteReceiverOnline = false
+  }
+  activeWsUrl = wsUrl
 
   clearTimers()
   connectionState = 'connecting'
@@ -423,11 +455,11 @@ async function connectWebSocket(): Promise<void> {
             sentCount += 1
             lastSentAt = Date.now()
           }
+          pendingMessage = null
+          pendingIsManual = false
         } catch {
-          /* ignore transient close */
+          /* Preserve pendingMessage for retry on next open */
         }
-        pendingMessage = null
-        pendingIsManual = false
         void updateActionBadge()
       })()
 
@@ -511,6 +543,7 @@ async function connectWebSocket(): Promise<void> {
         if (!msg.sid || msg.sid === senderSid) {
           rejectedAuth = true
           lastError = 'Pairing code mismatch with OnAir desktop app.'
+          disconnectSocket()
           void updateActionBadge()
         }
         return
@@ -524,6 +557,7 @@ async function connectWebSocket(): Promise<void> {
           envelope: msg
         })
           .then((plaintext) => {
+            if (socket !== ws || msg.seq <= lastRemoteIncomingSeq) return
             lastRemoteIncomingSeq = msg.seq
             if (plaintext.type === 'welcome' && typeof plaintext.streamOnlyNew === 'boolean') {
               void applyStreamOnlyNewConfig(plaintext.streamOnlyNew, !plaintext.streamOnlyNew)
@@ -541,7 +575,10 @@ async function connectWebSocket(): Promise<void> {
       return
     }
 
-    if (msg.type === 'pong') return
+    if (msg.type === 'pong') {
+      lastPongAt = Date.now()
+      return
+    }
     if (msg.type === 'welcome' && typeof msg.streamOnlyNew === 'boolean') {
       void applyStreamOnlyNewConfig(msg.streamOnlyNew, !msg.streamOnlyNew)
       return
@@ -574,7 +611,7 @@ async function connectWebSocket(): Promise<void> {
       lastError = isRemote
         ? event.reason || 'Rejected by Remote Relay (room full or invalid room)'
         : 'Rejected (check Extension ID & pairing token)'
-    } else if (!connectInitiatedByUser) {
+    } else if (!connectInitiatedByUser && !rejectedAuth) {
       lastError = null
     }
     void updateActionBadge()
@@ -641,8 +678,14 @@ async function sendToBridge(payload: OutboundContentMessage, isManual = false): 
   if (coalesceTimer) {
     clearTimeout(coalesceTimer)
     coalesceTimer = null
+    const buffered = coalescedMessage
+    const bufferedManual = coalescedIsManual
     coalescedMessage = null
     coalescedIsManual = false
+    // Flush buffered partial from another tab/reply before sending final or selection
+    if (buffered && buffered.id !== payload.id) {
+      await flushPayloadNow(buffered, bufferedManual)
+    }
   }
   await flushPayloadNow(payload, isManual)
 }

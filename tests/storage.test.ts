@@ -1,4 +1,7 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
+import { promises as fs } from 'fs'
+import * as os from 'os'
+import * as path from 'path'
 import { DEFAULT_SETTINGS } from '../src/shared/types'
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000
@@ -77,5 +80,42 @@ describe('Session pruning logic', () => {
     expect(DEFAULT_SETTINGS.openLastSessionOnStartup).toBe(false)
     expect(DEFAULT_SETTINGS.bridgeStreamOnlyNew).toBe(true)
     expect(DEFAULT_SETTINGS.autoScrollOnStream).toBe(true)
+  })
+
+  it('resolves all overlapping saveSettings() promises on flush and blocks session path traversal', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'onair-storage-test-'))
+    vi.resetModules()
+    vi.doMock('electron', () => ({
+      app: { getPath: () => tmpDir }
+    }))
+
+    try {
+      const storage = await import('../src/main/storage')
+      const base = await storage.loadSettings()
+
+      const p1 = storage.saveSettings({ ...base, fontSize: 30 })
+      const p2 = storage.saveSettings({ ...base, fontSize: 34 })
+      await storage.flushSettings()
+      await expect(Promise.all([p1, p2])).resolves.toEqual([undefined, undefined])
+
+      const disk = JSON.parse(await fs.readFile(path.join(tmpDir, 'settings.json'), 'utf-8'))
+      expect(disk.fontSize).toBe(34)
+
+      await expect(
+        storage.saveSession({
+          id: '../settings',
+          createdAt: 1,
+          updatedAt: 1,
+          text: 'evil',
+          title: 'evil',
+          sentenceIndex: 0,
+          source: 'typed'
+        })
+      ).rejects.toThrow('Invalid session ID')
+      expect(await storage.loadSession('../settings')).toBeNull()
+    } finally {
+      vi.doUnmock('electron')
+      await fs.rm(tmpDir, { recursive: true, force: true })
+    }
   })
 })

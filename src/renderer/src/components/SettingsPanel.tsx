@@ -8,14 +8,48 @@ import {
   type BridgeMode,
   type BridgeStatus,
   type AIProviderId,
-  type UpdateStatus
+  type UpdateStatus,
+  type VoiceAcousticMode,
+  type VoiceModelTier,
+  type AsrCacheStatus,
+  type AsrDownloadProgress
 } from '../../../shared/types'
 import { normalizeRelayUrl } from '../../../shared/relay-crypto'
 import { THEME_PRESETS } from '../lib/themes'
+import { VoiceCaptureController } from '../audio/voice-capture'
+import { AsrBenchmarkController } from '../audio/asr-benchmark'
 import { ColorRow, CustomSelect } from './InDomControls'
 
 /* ─── Constants ───────────────────────────────────────────────────────────── */
 const CLOUD_PROVIDERS: AIProviderId[] = ['openai', 'anthropic', 'gemini', 'groq']
+
+interface VoiceModelTierInfo {
+  tier: VoiceModelTier
+  label: string
+  downloadBytes: number
+  description: string
+  attribution: string
+}
+
+const VOICE_MODEL_TIERS: readonly VoiceModelTierInfo[] = [
+  {
+    tier: 'standard',
+    label: 'Standard (Beta)',
+    downloadBytes: 84338202,
+    description: 'Fast, lighter streaming voice model for everyday laptops and battery life.',
+    attribution: 'Kroko Zipformer EN (Banafo/Kroko-ASR) · License: CC-BY-SA'
+  },
+  {
+    tier: 'high-accuracy',
+    label: 'High-Accuracy Voice Model',
+    downloadBytes: 201912609,
+    description:
+      'Larger LibriSpeech + GigaSpeech int8 model for fewer word misses and steadier tracking (~512 MB RAM while active).',
+    attribution: 'Icefall Streaming Zipformer EN 2023-06-21 · License: Apache-2.0'
+  }
+]
+
+const SHARED_VAD_DOWNLOAD_BYTES = 3472999 + 2313101
 
 const DEFAULT_MODELS_BY_PROVIDER: Record<AIProviderId, string> = {
   ollama: 'llama3.2',
@@ -69,7 +103,8 @@ const SHORTCUT_LABELS: Record<ShortcutId, string> = {
   back: 'Back to previous',
   openSettings: 'Open settings',
   openPrompt: 'Quick AI prompt',
-  cycleMode: 'Cycle reading mode'
+  cycleMode: 'Cycle reading mode',
+  toggleVoiceSync: 'Toggle voice sync'
 }
 
 const TABS = [
@@ -77,6 +112,7 @@ const TABS = [
   { id: 'reading', label: 'Read' },
   { id: 'window', label: 'Window' },
   { id: 'ai', label: 'AI' },
+  { id: 'audio', label: 'Audio' },
   { id: 'bridge', label: 'Bridge' },
   { id: 'shortcuts', label: 'Keys' },
   { id: 'history', label: 'History' }
@@ -195,6 +231,8 @@ interface SettingsPanelProps {
   onDeleteSession: (id: string) => void
   onClearSessions: () => void
   showToast: (msg: string) => void
+  voiceSyncState?: 'idle' | 'listening' | 'gated' | 'paused'
+  voiceLastHeard?: string
 }
 
 export default function SettingsPanel({
@@ -205,7 +243,9 @@ export default function SettingsPanel({
   onSelectSession,
   onDeleteSession,
   onClearSessions,
-  showToast
+  showToast,
+  voiceSyncState = 'idle',
+  voiceLastHeard = ''
 }: SettingsPanelProps): ReactElement {
   const [tab, setTab] = useState<TabId>('appearance')
   const [sessions, setSessions] = useState<Session[]>([])
@@ -222,6 +262,37 @@ export default function SettingsPanel({
     state: 'idle',
     currentVersion: '1.2.0'
   })
+  const [audioDevices, setAudioDevices] = useState<{
+    inputs: MediaDeviceInfo[]
+    outputs: MediaDeviceInfo[]
+  }>({ inputs: [], outputs: [] })
+  const [asrStatus, setAsrStatus] = useState<AsrCacheStatus | null>(null)
+  const [asrProgress, setAsrProgress] = useState<AsrDownloadProgress | null>(null)
+  const [benchmarkRunning, setBenchmarkRunning] = useState(false)
+  const [benchmarkError, setBenchmarkError] = useState<string | null>(null)
+  const [selfTestRunning, setSelfTestRunning] = useState(false)
+  const [selfTestLevels, setSelfTestLevels] = useState({
+    mic: 0,
+    loopback: 0,
+    gateOpen: true,
+    loopbackActive: false,
+    maxMic: 0,
+    maxLoop: 0,
+    blockedObserved: false
+  })
+  const selfTestCaptureRef = useRef<VoiceCaptureController | null>(null)
+  const selfTestTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const benchmarkControllerRef = useRef<AsrBenchmarkController | null>(null)
+  const benchmarkRanForDownloadRef = useRef(false)
+  const modelFetchSeqRef = useRef(0)
+  const voiceSyncEnabledRef = useRef(settings.voiceSyncEnabled)
+  voiceSyncEnabledRef.current = settings.voiceSyncEnabled
+  const voiceModelTierRef = useRef(settings.voiceModelTier)
+  voiceModelTierRef.current = settings.voiceModelTier
+  const voiceBenchmarkRef = useRef(settings.voiceHighAccuracyBenchmark)
+  voiceBenchmarkRef.current = settings.voiceHighAccuracyBenchmark
+  const benchmarkRunningRef = useRef(benchmarkRunning)
+  benchmarkRunningRef.current = benchmarkRunning
   const isCustomFont = !FONT_OPTIONS.includes(settings.fontFamily)
   const recordingRef = useRef(recordingId)
   recordingRef.current = recordingId
@@ -248,9 +319,21 @@ export default function SettingsPanel({
   }, [])
 
   useEffect(() => {
-    window.api.sessionsList().then(setSessions)
-    window.api.shortcutsConflicts().then(setConflicts)
+    let active = true
+    window.api.shortcutsConflicts().then((c) => {
+      if (active) setConflicts(c)
+    })
+    return () => { active = false }
   }, [settings.shortcuts])
+
+  useEffect(() => {
+    if (tab !== 'history') return
+    let active = true
+    window.api.sessionsList().then((list) => {
+      if (active) setSessions(list)
+    })
+    return () => { active = false }
+  }, [tab])
 
   useEffect(() => {
     let active = true
@@ -267,26 +350,33 @@ export default function SettingsPanel({
   }, [])
 
   const handleFetchModels = async (quiet = false): Promise<void> => {
+    const reqSeq = ++modelFetchSeqRef.current
+    const targetProvider = settings.aiProvider
+    const currentModel = settings.aiModel
     setLoadingModels(true)
     try {
-      const models = await window.api.aiListModels(settings.aiProvider, settings.ollamaUrl)
+      const models = await window.api.aiListModels(targetProvider, settings.ollamaUrl)
+      if (reqSeq !== modelFetchSeqRef.current) return
       setAvailableModels(models)
       if (!quiet) {
         showToast(models.length > 0 ? `Loaded ${models.length} models.` : 'No models returned.')
       }
-      if (models.length > 0 && !models.includes(settings.aiModel)) {
-        const preferred = models.includes(DEFAULT_MODELS_BY_PROVIDER[settings.aiProvider])
-          ? DEFAULT_MODELS_BY_PROVIDER[settings.aiProvider]
+      if (models.length > 0 && !models.includes(currentModel)) {
+        const preferred = models.includes(DEFAULT_MODELS_BY_PROVIDER[targetProvider])
+          ? DEFAULT_MODELS_BY_PROVIDER[targetProvider]
           : models[0]
         onChange({ aiModel: preferred })
       }
     } catch (err: unknown) {
+      if (reqSeq !== modelFetchSeqRef.current) return
       setAvailableModels([])
       if (!quiet) {
         showToast((err as Error).message || 'Could not load models.')
       }
     } finally {
-      setLoadingModels(false)
+      if (reqSeq === modelFetchSeqRef.current) {
+        setLoadingModels(false)
+      }
     }
   }
 
@@ -298,6 +388,154 @@ export default function SettingsPanel({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab, settings.aiProvider, hasKeyMap[settings.aiProvider]])
+
+  const refreshAudioDevices = async (): Promise<void> => {
+    if (!navigator.mediaDevices?.enumerateDevices) return
+    try {
+      const all = await navigator.mediaDevices.enumerateDevices()
+      setAudioDevices({
+        inputs: all.filter((d) => d.kind === 'audioinput'),
+        outputs: all.filter((d) => d.kind === 'audiooutput')
+      })
+    } catch {
+      /* ignore */
+    }
+  }
+
+  const stopSelfTest = (): void => {
+    if (selfTestTimerRef.current !== null) {
+      clearTimeout(selfTestTimerRef.current)
+      selfTestTimerRef.current = null
+    }
+    const cap = selfTestCaptureRef.current
+    selfTestCaptureRef.current = null
+    if (cap) {
+      void cap.stop()
+    }
+    setSelfTestRunning(false)
+  }
+
+  const runHardwareBenchmark = async (autoTriggered = false): Promise<void> => {
+    if (benchmarkRunningRef.current || voiceSyncEnabledRef.current) return
+    benchmarkControllerRef.current?.cancel()
+    const ctrl = new AsrBenchmarkController()
+    benchmarkControllerRef.current = ctrl
+    setBenchmarkRunning(true)
+    setBenchmarkError(null)
+    try {
+      const result = await ctrl.run({ tier: 'high-accuracy' })
+      onChange({ voiceHighAccuracyBenchmark: result })
+      if (!result.passed) {
+        showToast(
+          `Speed test slow (RTF ${result.rtf.toFixed(2)}, P95 ${result.p95ChunkMs.toFixed(0)} ms)`
+        )
+      } else if (!autoTriggered) {
+        showToast(
+          `Speed test passed (RTF ${result.rtf.toFixed(2)}, P95 ${result.p95ChunkMs.toFixed(0)} ms)`
+        )
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Speed test failed'
+      if (msg !== 'Speed test cancelled') {
+        setBenchmarkError(msg)
+        if (!autoTriggered) showToast(msg)
+      }
+    } finally {
+      if (benchmarkControllerRef.current === ctrl) {
+        benchmarkControllerRef.current = null
+      }
+      setBenchmarkRunning(false)
+    }
+  }
+
+  useEffect(() => {
+    if (tab !== 'audio') return
+    let active = true
+    void refreshAudioDevices()
+    window.api.asrStatusGet?.(voiceModelTierRef.current).then((st) => {
+      if (active) setAsrStatus(st)
+    })
+    const off = window.api.onAsrDownloadProgress?.((prog) => {
+      if (!active) return
+      setAsrProgress(prog)
+      if (prog.state === 'completed' || prog.state === 'error' || prog.state === 'cancelled') {
+        void window.api.asrStatusGet(voiceModelTierRef.current).then((st) => {
+          if (!active) return
+          setAsrStatus(st)
+          if (
+            prog.state === 'completed' &&
+            prog.tier === 'high-accuracy' &&
+            !benchmarkRanForDownloadRef.current &&
+            !voiceBenchmarkRef.current &&
+            !voiceSyncEnabledRef.current
+          ) {
+            benchmarkRanForDownloadRef.current = true
+            void runHardwareBenchmark(true)
+          }
+        })
+      }
+    })
+    return () => {
+      active = false
+      off?.()
+      stopSelfTest()
+      benchmarkControllerRef.current?.cancel()
+      benchmarkControllerRef.current = null
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab])
+
+  const startSelfTest = async (): Promise<void> => {
+    if (settings.voiceSyncEnabled) return
+    stopSelfTest()
+    setSelfTestLevels({
+      mic: 0,
+      loopback: 0,
+      gateOpen: true,
+      loopbackActive: false,
+      maxMic: 0,
+      maxLoop: 0,
+      blockedObserved: false
+    })
+    const cap = new VoiceCaptureController()
+    selfTestCaptureRef.current = cap
+    setSelfTestRunning(true)
+    try {
+      const res = await cap.start({
+        micDeviceId: settings.voiceMicDeviceId || undefined,
+        acousticMode: settings.voiceAcousticMode,
+        bleedRatio: settings.voiceBleedRatio,
+        browserDspEnabled: settings.voiceBrowserDspEnabled,
+        onLevels: (mic, loopback, gateOpen) => {
+          if (selfTestCaptureRef.current !== cap) return
+          setSelfTestLevels((prev) => ({
+            ...prev,
+            mic,
+            loopback,
+            gateOpen,
+            maxMic: Math.max(prev.maxMic, mic),
+            maxLoop: Math.max(prev.maxLoop, loopback),
+            blockedObserved: prev.blockedObserved || (!gateOpen && loopback >= 0.012)
+          }))
+        }
+      })
+      if (selfTestCaptureRef.current !== cap) {
+        await cap.stop().catch(() => {})
+        return
+      }
+      setSelfTestLevels((prev) => ({ ...prev, loopbackActive: res.loopbackActive }))
+      selfTestTimerRef.current = setTimeout(() => {
+        stopSelfTest()
+      }, 10000)
+    } catch {
+      if (selfTestCaptureRef.current === cap) {
+        showToast('Self-test failed: check mic permission')
+        stopSelfTest()
+      } else {
+        await cap.stop().catch(() => {})
+      }
+    }
+  }
 
   /* ── Handlers ─────────────────────────────────────────────── */
   const handleProviderChange = (nextProvider: AIProviderId): void => {
@@ -580,24 +818,46 @@ export default function SettingsPanel({
         className="sp-btn"
         style={{ width: '100%' }}
         onClick={() => {
-          const {
-            contentProtection: _cp,
-            openAtLogin: _oal,
-            bridgePort: _bp,
-            bridgeToken: _bt,
-            bridgeExtensionId: _be,
-            bridgeMode: _bm,
-            remoteRelayUrl: _rru,
-            remoteRoomId: _rri,
-            bounds: _b,
-            shortcuts: _sc,
-            ...visualAndReadingDefaults
-          } = DEFAULT_SETTINGS
-          onChange(visualAndReadingDefaults)
-          window.api.windowApply({
+          onChange({
+            theme: DEFAULT_SETTINGS.theme,
+            fontFamily: DEFAULT_SETTINGS.fontFamily,
+            fontSize: DEFAULT_SETTINGS.fontSize,
+            fontWeight: DEFAULT_SETTINGS.fontWeight,
+            lineHeight: DEFAULT_SETTINGS.lineHeight,
+            letterSpacing: DEFAULT_SETTINGS.letterSpacing,
+            padding: DEFAULT_SETTINGS.padding,
+            textAlign: DEFAULT_SETTINGS.textAlign,
+            textColor: DEFAULT_SETTINGS.textColor,
+            bgColor: DEFAULT_SETTINGS.bgColor,
+            textShadow: DEFAULT_SETTINGS.textShadow,
+            textShadowColor: DEFAULT_SETTINGS.textShadowColor,
+            textShadowBlur: DEFAULT_SETTINGS.textShadowBlur,
+            maxContentWidth: DEFAULT_SETTINGS.maxContentWidth,
+            mirrorX: DEFAULT_SETTINGS.mirrorX,
+            mirrorY: DEFAULT_SETTINGS.mirrorY,
+            readingGuide: DEFAULT_SETTINGS.readingGuide,
+            responsiveScale: DEFAULT_SETTINGS.responsiveScale,
+            smartReflow: DEFAULT_SETTINGS.smartReflow,
+            edgeFade: DEFAULT_SETTINGS.edgeFade,
+            uiAccentColor: DEFAULT_SETTINGS.uiAccentColor,
+            uiSurfaceColor: DEFAULT_SETTINGS.uiSurfaceColor,
+            showChromeBorder: DEFAULT_SETTINGS.showChromeBorder,
+            showScrollbar: DEFAULT_SETTINGS.showScrollbar,
+            uiTransitionSpeed: DEFAULT_SETTINGS.uiTransitionSpeed,
             opacity: DEFAULT_SETTINGS.opacity,
-            locked: DEFAULT_SETTINGS.locked,
-            alwaysOnTop: DEFAULT_SETTINGS.alwaysOnTop
+            pageMode: DEFAULT_SETTINGS.pageMode,
+            readingMode: DEFAULT_SETTINGS.readingMode,
+            rsvpWpm: DEFAULT_SETTINGS.rsvpWpm,
+            rsvpOrpColor: DEFAULT_SETTINGS.rsvpOrpColor,
+            bionicStrength: DEFAULT_SETTINGS.bionicStrength,
+            autoScrollSpeed: DEFAULT_SETTINGS.autoScrollSpeed,
+            autoScrollOnStream: DEFAULT_SETTINGS.autoScrollOnStream,
+            pauseScrollOnHover: DEFAULT_SETTINGS.pauseScrollOnHover,
+            autoScrollLoop: DEFAULT_SETTINGS.autoScrollLoop,
+            cursorHideOnPlay: DEFAULT_SETTINGS.cursorHideOnPlay
+          })
+          window.api.windowApply({
+            opacity: DEFAULT_SETTINGS.opacity
           })
           showToast('Appearance & reading settings reset to defaults.')
         }}
@@ -1227,6 +1487,549 @@ export default function SettingsPanel({
     )
   }
 
+  const renderAudio = (): ReactElement => {
+    const selectedTier: VoiceModelTier = settings.voiceModelTier ?? 'standard'
+    const selectedTierStatus = asrStatus?.tiers?.[selectedTier]
+    const selectedTierInstalled = Boolean(selectedTierStatus?.installed ?? asrStatus?.installed)
+    const downloading = Boolean(
+      asrStatus?.downloading ||
+        asrProgress?.state === 'downloading' ||
+        asrProgress?.state === 'verifying'
+    )
+    const downloadingTier: VoiceModelTier | null =
+      asrProgress?.tier ?? asrStatus?.downloadingTier ?? (downloading ? selectedTier : null)
+    const micPct = Math.min(100, Math.round(selfTestLevels.mic * 400))
+    const loopPct = Math.min(100, Math.round(selfTestLevels.loopback * 400))
+    const benchmark = settings.voiceHighAccuracyBenchmark ?? null
+
+    return (
+      <>
+        <p className="sp-section-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <span>Voice-Sync Teleprompter</span>
+          <span
+            style={{
+              fontSize: 9,
+              fontWeight: 600,
+              padding: '1px 5px',
+              borderRadius: 4,
+              background: 'var(--ui-accent-dim)',
+              color: 'var(--ui-accent)',
+              letterSpacing: '0.04em',
+              textTransform: 'uppercase'
+            }}
+          >
+            Beta
+          </span>
+        </p>
+        <Row
+          label="Voice-Sync scrolling"
+          hint="Runs fully on your device — no audio leaves your computer. Accuracy varies with microphone quality and background noise."
+        >
+          <Toggle
+            id="sp-voice-sync"
+            checked={settings.voiceSyncEnabled}
+            onChange={(v) => {
+              if (v && !selectedTierInstalled) {
+                const label =
+                  selectedTier === 'high-accuracy'
+                    ? 'High-Accuracy Voice Model'
+                    : 'Standard (Beta) model'
+                showToast(`Download ${label} below first.`)
+                return
+              }
+              onChange({ voiceSyncEnabled: v })
+            }}
+          />
+        </Row>
+
+        {settings.voiceSyncEnabled && (
+          <div
+            style={{
+              marginBottom: 8,
+              padding: '6px 8px',
+              borderRadius: 6,
+              background: 'var(--ui-surface)',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8
+            }}
+          >
+            <span
+              className="sp-label"
+              style={{
+                fontSize: 11,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap'
+              }}
+            >
+              Last heard: {voiceLastHeard ? `"${voiceLastHeard}"` : 'Listening…'}
+            </span>
+            <span
+              className="sp-value"
+              style={{
+                fontSize: 10,
+                flexShrink: 0,
+                color:
+                  voiceSyncState === 'listening'
+                    ? 'var(--ui-ok, #22c55e)'
+                    : 'var(--ui-text-dim)'
+              }}
+            >
+              {voiceSyncState === 'gated'
+                ? 'Gate: BLOCKED'
+                : voiceSyncState === 'listening'
+                  ? 'Gate: OPEN'
+                  : voiceSyncState === 'paused'
+                    ? 'Paused'
+                    : 'Starting…'}
+            </span>
+          </div>
+        )}
+
+        <Row
+          label="Acoustic mode"
+          hint="Earphones: zero speaker bleed. Open Speakers: suppresses caller/TTS loopback."
+        >
+          <CustomSelect
+            value={settings.voiceAcousticMode}
+            options={[
+              { value: 'auto', label: 'Auto' },
+              { value: 'earphones', label: 'Earphones' },
+              { value: 'speakers', label: 'Open Speakers' }
+            ]}
+            onChange={(v) => onChange({ voiceAcousticMode: v as VoiceAcousticMode })}
+            ariaLabel="Acoustic mode"
+          />
+        </Row>
+
+        <SliderRow
+          label="Bleed gate ratio"
+          value={settings.voiceBleedRatio}
+          min={1.0}
+          max={3.0}
+          step={0.05}
+          format={(v) => `${v.toFixed(2)}×`}
+          onChange={(v) => onChange({ voiceBleedRatio: v })}
+        />
+
+        <div className="sp-divider" />
+        <p className="sp-section-title">Experimental</p>
+        <Row
+          label="NLMS bleed suppressor"
+          hint="Adaptive loopback subtraction for open speakers. Off by default; may distort speech if clocks drift."
+        >
+          <Toggle
+            id="sp-voice-nlms"
+            checked={settings.voiceNlmsEnabled}
+            onChange={(v) => onChange({ voiceNlmsEnabled: v })}
+          />
+        </Row>
+
+        <Row
+          label="Browser mic noise suppression & AGC (turn off for studio/USB mics)"
+          hint="Enabled by default for built-in laptop mics. Turn off for studio or USB microphones if you want raw audio before Silero VAD."
+        >
+          <Toggle
+            id="sp-voice-browser-dsp"
+            checked={settings.voiceBrowserDspEnabled}
+            onChange={(v) => onChange({ voiceBrowserDspEnabled: v })}
+          />
+        </Row>
+
+        <div className="sp-divider" />
+        <p className="sp-section-title">Audio Channels</p>
+
+        <Row label="Physical Mic (Ch B)">
+          <CustomSelect
+            value={settings.voiceMicDeviceId}
+            options={[
+              { value: '', label: 'System Default' },
+              ...audioDevices.inputs.map((d, i) => ({
+                value: d.deviceId,
+                label: d.label || `Microphone ${i + 1}`
+              }))
+            ]}
+            onChange={(v) => onChange({ voiceMicDeviceId: v })}
+            ariaLabel="Physical microphone"
+          />
+        </Row>
+
+        <Row label="Loopback / Output">
+          <CustomSelect
+            value={settings.voiceLoopbackDeviceId}
+            options={[
+              { value: 'wasapi-loopback', label: 'System Loopback (WASAPI)' },
+              { value: '', label: 'System Default' },
+              ...audioDevices.outputs.map((d, i) => ({
+                value: d.deviceId,
+                label: d.label || `Output ${i + 1}`
+              }))
+            ]}
+            onChange={(v) => onChange({ voiceLoopbackDeviceId: v })}
+            ariaLabel="Loopback output device"
+          />
+        </Row>
+
+        <button
+          type="button"
+          className="sp-btn"
+          style={{ width: '100%', marginBottom: 10 }}
+          onClick={() => void refreshAudioDevices()}
+        >
+          Refresh Audio Devices
+        </button>
+
+        <div className="sp-divider" />
+        <p className="sp-section-title">Voice Model</p>
+        <p className="sp-hint" style={{ marginBottom: 8 }}>
+          Runs fully on your device. No audio leaves your computer. Shared speech detector: Silero VAD v5 (14.0 MB).
+        </p>
+
+        {VOICE_MODEL_TIERS.map((info) => {
+          const tierStatus = asrStatus?.tiers?.[info.tier]
+          const isSelected = selectedTier === info.tier
+          const isInstalled = Boolean(tierStatus?.installed)
+          const isTierDownloading = downloading && downloadingTier === info.tier
+          const needsVad = !asrStatus?.vadInstalled
+          const downloadMb = (
+            (info.downloadBytes + (needsVad ? SHARED_VAD_DOWNLOAD_BYTES : 0)) /
+            (1024 * 1024)
+          ).toFixed(1)
+          const installedSizeMb = tierStatus?.totalBytes
+            ? (tierStatus.totalBytes / (1024 * 1024)).toFixed(1)
+            : (info.downloadBytes / (1024 * 1024)).toFixed(1)
+
+          return (
+            <div
+              key={info.tier}
+              style={{
+                marginBottom: 8,
+                padding: '8px 10px',
+                borderRadius: 8,
+                border: `1px solid ${isSelected ? 'var(--ui-accent)' : 'var(--ui-border)'}`,
+                background: isSelected ? 'var(--ui-accent-dim)' : 'var(--ui-surface)'
+              }}
+            >
+              <div className="sp-row" style={{ marginBottom: 3 }}>
+                <span className="sp-label" style={{ fontSize: 12, fontWeight: 600 }}>
+                  {info.label}
+                </span>
+                <span className="sp-value" style={{ fontSize: 10 }}>
+                  {isInstalled
+                    ? isSelected
+                      ? `Active · ${installedSizeMb} MB`
+                      : `Installed · ${installedSizeMb} MB`
+                    : `${downloadMb} MB download`}
+                </span>
+              </div>
+
+              <p className="sp-hint" style={{ marginBottom: 4 }}>
+                {info.description}
+              </p>
+              <p className="sp-hint" style={{ marginBottom: 6, opacity: 0.85 }}>
+                {info.attribution}
+              </p>
+
+              {isTierDownloading && (
+                <div style={{ marginBottom: 8 }}>
+                  <div
+                    style={{
+                      height: 6,
+                      borderRadius: 3,
+                      background: 'var(--ui-bg)',
+                      overflow: 'hidden',
+                      marginBottom: 4
+                    }}
+                  >
+                    <div
+                      style={{
+                        width: `${Math.max(0, Math.min(100, asrProgress?.percent ?? 0))}%`,
+                        height: '100%',
+                        background: 'var(--ui-accent)',
+                        transition: 'width 0.15s ease'
+                      }}
+                    />
+                  </div>
+                  <p className="sp-hint" style={{ margin: 0 }}>
+                    {asrProgress?.file ? `${asrProgress.file} · ` : ''}
+                    {asrProgress?.percent ?? 0}%
+                  </p>
+                </div>
+              )}
+
+              {asrProgress?.state === 'error' &&
+                asrProgress.error &&
+                (!asrProgress.tier || asrProgress.tier === info.tier) && (
+                  <p className="sp-conflict" style={{ marginBottom: 6 }}>
+                    {asrProgress.error}
+                  </p>
+                )}
+
+              <div style={{ display: 'flex', gap: 6 }}>
+                {isTierDownloading ? (
+                  <button
+                    type="button"
+                    className="sp-btn danger"
+                    style={{ flex: 1 }}
+                    onClick={() => void window.api.asrDownloadCancel()}
+                  >
+                    Cancel Download
+                  </button>
+                ) : !isInstalled ? (
+                  <button
+                    type="button"
+                    className="sp-btn accent"
+                    style={{ flex: 1 }}
+                    disabled={downloading}
+                    onClick={async () => {
+                      if (info.tier === 'high-accuracy') {
+                        benchmarkRanForDownloadRef.current = false
+                      }
+                      const st = await window.api.asrDownloadStart(info.tier)
+                      setAsrStatus(st)
+                    }}
+                  >
+                    Download ({downloadMb} MB)
+                  </button>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      className={`sp-btn${isSelected ? '' : ' accent'}`}
+                      style={{ flex: 1 }}
+                      disabled={isSelected}
+                      onClick={() => {
+                        onChange({ voiceModelTier: info.tier })
+                        showToast(`Switched Voice Model to ${info.label}`)
+                      }}
+                    >
+                      {isSelected ? 'Selected' : 'Use This Model'}
+                    </button>
+                    <button
+                      type="button"
+                      className="sp-btn"
+                      disabled={downloading}
+                      onClick={async () => {
+                        const otherTier: VoiceModelTier =
+                          info.tier === 'standard' ? 'high-accuracy' : 'standard'
+                        const otherInstalled = Boolean(asrStatus?.tiers?.[otherTier]?.installed)
+                        const patch: Partial<Settings> = {}
+                        if (info.tier === 'high-accuracy') {
+                          patch.voiceHighAccuracyBenchmark = null
+                        }
+                        if (isSelected) {
+                          if (otherInstalled) {
+                            patch.voiceModelTier = otherTier
+                          } else if (settings.voiceSyncEnabled) {
+                            patch.voiceSyncEnabled = false
+                          }
+                        }
+                        if (Object.keys(patch).length > 0) {
+                          onChange(patch)
+                        }
+                        const st = await window.api.asrDeleteCache(info.tier)
+                        setAsrStatus(st)
+                        setAsrProgress(null)
+                        showToast(`${info.label} deleted.`)
+                      }}
+                    >
+                      Delete
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {info.tier === 'high-accuracy' && isInstalled && !isTierDownloading && (
+                <div style={{ marginTop: 8 }}>
+                  <button
+                    type="button"
+                    className="sp-btn"
+                    style={{ width: '100%' }}
+                    disabled={benchmarkRunning || settings.voiceSyncEnabled}
+                    onClick={() => void runHardwareBenchmark(false)}
+                  >
+                    {benchmarkRunning ? 'Testing speed on this PC…' : 'Test speed on this PC'}
+                  </button>
+                  {settings.voiceSyncEnabled && (
+                    <p className="sp-hint" style={{ marginTop: 4, marginBottom: 0 }}>
+                      Pause Voice-Sync to run speed test
+                    </p>
+                  )}
+                  {benchmarkError && (
+                    <p className="sp-conflict" style={{ marginTop: 4, marginBottom: 0 }}>
+                      {benchmarkError}
+                    </p>
+                  )}
+                  {benchmark && benchmark.passed && (
+                    <p
+                      className="sp-hint"
+                      style={{ marginTop: 4, marginBottom: 0, color: 'var(--ui-ok, #22c55e)' }}
+                    >
+                      Speed test passed · RTF {benchmark.rtf.toFixed(2)} · P95{' '}
+                      {benchmark.p95ChunkMs.toFixed(0)} ms
+                    </p>
+                  )}
+                  {benchmark && !benchmark.passed && (
+                    <div
+                      style={{
+                        marginTop: 6,
+                        padding: '6px 8px',
+                        borderRadius: 6,
+                        border: '1px solid #f59e0b',
+                        background: 'rgba(245, 158, 11, 0.12)'
+                      }}
+                    >
+                      <p className="sp-hint" style={{ margin: '0 0 6px 0', color: '#fbbf24' }}>
+                        This PC ran the High-Accuracy Voice Model slower than real-time target (RTF{' '}
+                        {benchmark.rtf.toFixed(2)}, P95 {benchmark.p95ChunkMs.toFixed(0)} ms). Live
+                        highlighting may lag.
+                      </p>
+                      <button
+                        type="button"
+                        className="sp-btn"
+                        style={{ width: '100%' }}
+                        onClick={() => {
+                          onChange({ voiceModelTier: 'standard' })
+                          showToast('Switched to Standard (Beta)')
+                        }}
+                      >
+                        Switch to Standard
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )
+        })}
+
+        {asrStatus?.hasLegacyCache && !asrStatus?.tiers?.standard?.installed && !downloading && (
+          <div style={{ marginBottom: 10 }}>
+            <p className="sp-hint" style={{ marginBottom: 6, color: 'var(--ui-accent)' }}>
+              Older model cache detected ({asrStatus.legacyVersions?.join(', ')}).
+            </p>
+            <button
+              type="button"
+              className="sp-btn"
+              style={{ width: '100%' }}
+              onClick={async () => {
+                const st = await window.api.asrDeleteCache('standard')
+                setAsrStatus(st)
+                showToast('Older model cache cleaned.')
+              }}
+            >
+              Clean Old Cache
+            </button>
+          </div>
+        )}
+
+        <div className="sp-divider" />
+        <p className="sp-section-title">10-Second Isolation Self-Test</p>
+
+        <button
+          type="button"
+          className={`sp-btn${selfTestRunning ? ' danger' : ''}`}
+          style={{ width: '100%', marginBottom: settings.voiceSyncEnabled && !selfTestRunning ? 4 : 8 }}
+          disabled={settings.voiceSyncEnabled && !selfTestRunning}
+          onClick={() => {
+            if (selfTestRunning) stopSelfTest()
+            else void startSelfTest()
+          }}
+        >
+          {selfTestRunning ? 'Stop Self-Test' : 'Start 10s Dual-Channel Self-Test'}
+        </button>
+        {settings.voiceSyncEnabled && !selfTestRunning && (
+          <div className="sp-hint" style={{ marginBottom: 8 }}>
+            Pause Voice-Sync to run self-test
+          </div>
+        )}
+
+        <div style={{ marginBottom: 6 }}>
+          <div className="sp-row" style={{ marginBottom: 3 }}>
+            <span className="sp-label" style={{ fontSize: 11 }}>
+              Channel B (Your Mic)
+            </span>
+            <span
+              className="sp-value"
+              style={{
+                fontSize: 10,
+                color: selfTestLevels.gateOpen ? 'var(--ui-ok, #22c55e)' : 'var(--ui-text-dim)'
+              }}
+            >
+              {selfTestLevels.gateOpen ? 'Gate: OPEN' : 'Gate: BLOCKED'}
+            </span>
+          </div>
+          <div
+            style={{
+              height: 6,
+              borderRadius: 3,
+              background: 'var(--ui-surface)',
+              overflow: 'hidden'
+            }}
+          >
+            <div
+              style={{
+                width: `${micPct}%`,
+                height: '100%',
+                background: selfTestLevels.gateOpen ? 'var(--ui-ok, #22c55e)' : 'var(--ui-text-dim)',
+                transition: 'width 0.06s linear'
+              }}
+            />
+          </div>
+        </div>
+
+        <div style={{ marginBottom: 8 }}>
+          <div className="sp-row" style={{ marginBottom: 3 }}>
+            <span className="sp-label" style={{ fontSize: 11 }}>
+              Channel A (Loopback)
+            </span>
+            <span className="sp-value" style={{ fontSize: 10 }}>
+              {selfTestLevels.loopbackActive ? 'Active' : 'Inactive'}
+            </span>
+          </div>
+          <div
+            style={{
+              height: 6,
+              borderRadius: 3,
+              background: 'var(--ui-surface)',
+              overflow: 'hidden'
+            }}
+          >
+            <div
+              style={{
+                width: `${loopPct}%`,
+                height: '100%',
+                background: 'var(--ui-accent)',
+                transition: 'width 0.06s linear'
+              }}
+            />
+          </div>
+        </div>
+
+        <div className="sp-hint" style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+          <span>
+            • <strong>AI Isolation Check:</strong> Talk while system audio is silent — Channel A stays flat{' '}
+            {selfTestLevels.maxMic > 0.003
+              ? selfTestLevels.maxLoop < 0.012
+                ? '(PASS)'
+                : '(Loopback active)'
+              : ''}
+          </span>
+          <span>
+            • <strong>Speaker Bleed Gate Check (Open Speakers):</strong> Play system audio while silent — Channel A spikes and Gate switches to BLOCKED{' '}
+            {selfTestLevels.maxLoop >= 0.012
+              ? selfTestLevels.blockedObserved
+                ? '(PASS)'
+                : '(Waiting for Gate: BLOCKED)'
+              : ''}
+          </span>
+        </div>
+      </>
+    )
+  }
+
   const renderShortcuts = (): ReactElement => (
     <>
       <p className="sp-section-title">Global Shortcuts</p>
@@ -1241,6 +2044,7 @@ export default function SettingsPanel({
                 type="button"
                 className={`sp-shortcut-btn${isRecording ? ' recording' : ''}`}
                 onClick={() => setRecordingId(isRecording ? null : id)}
+                onBlur={() => { if (isRecording) setRecordingId(null) }}
                 onKeyDown={(e) => { if (isRecording) handleShortcutKeyDown(id, e) }}
               >
                 {isRecording ? 'Press keys…' : settings.shortcuts[id]}
@@ -1320,6 +2124,7 @@ export default function SettingsPanel({
     reading: renderReading,
     window: renderWindow,
     ai: renderAI,
+    audio: renderAudio,
     bridge: renderBridge,
     shortcuts: renderShortcuts,
     history: renderHistory

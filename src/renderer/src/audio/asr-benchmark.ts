@@ -1,0 +1,167 @@
+/**
+ * asr-benchmark.ts — One-time / manual hardware speed self-test for ASR model tiers.
+ *
+ * Boots an isolated ASR worker, feeds 5s of 16 kHz synthetic audio in 512-sample chunks,
+ * checks RTF <= 0.55 and P95 chunk latency <= 180 ms, and guarantees worker termination.
+ */
+
+import type {
+  AsrAssetsPayload,
+  AsrTierBenchmarkResult,
+  VadAssetsPayload,
+  VoiceModelTier
+} from '../../../shared/types'
+import type { AsrWorkerInMessage, AsrWorkerOutMessage } from '../workers/asr.worker'
+import type { WorkerLike } from './voice-sync-session'
+
+export const BENCHMARK_MAX_RTF = 0.55
+export const BENCHMARK_MAX_P95_CHUNK_MS = 180
+
+export function evaluateBenchmark(
+  rtf: number,
+  p95ChunkMs: number,
+  testedAt = Date.now()
+): AsrTierBenchmarkResult {
+  const valid =
+    Number.isFinite(rtf) &&
+    Number.isFinite(p95ChunkMs) &&
+    rtf >= 0 &&
+    p95ChunkMs >= 0
+  const passed = valid && rtf <= BENCHMARK_MAX_RTF && p95ChunkMs <= BENCHMARK_MAX_P95_CHUNK_MS
+  return {
+    passed,
+    rtf: Math.round(rtf * 1000) / 1000,
+    p95ChunkMs: Math.round(p95ChunkMs * 10) / 10,
+    testedAt
+  }
+}
+
+export interface AsrBenchmarkRunOptions {
+  tier?: VoiceModelTier
+  audioDurationSec?: number
+  timeoutMs?: number
+  createWorker?: () => WorkerLike
+  loadAssets?: (tier?: VoiceModelTier) => Promise<
+    | { ok: true; assets: AsrAssetsPayload; vadAssets?: VadAssetsPayload }
+    | { ok: false; error: string }
+  >
+}
+
+function defaultCreateWorker(): WorkerLike {
+  return new Worker(new URL('../workers/asr.worker.ts', import.meta.url)) as unknown as WorkerLike
+}
+
+export class AsrBenchmarkController {
+  private worker: WorkerLike | null = null
+  private cancelled = false
+  private runSeq = 0
+
+  cancel(): void {
+    this.runSeq++
+    this.cancelled = true
+    this.cleanupWorker()
+  }
+
+  private cleanupWorker(): void {
+    const w = this.worker
+    if (!w) return
+    this.worker = null
+    try {
+      w.postMessage({ type: 'dispose' } as AsrWorkerInMessage)
+    } catch {
+      /* ignore */
+    }
+    w.onmessage = null
+    w.onerror = null
+    w.onmessageerror = null
+    w.terminate()
+  }
+
+  async run(options: AsrBenchmarkRunOptions = {}): Promise<AsrTierBenchmarkResult> {
+    this.cancel()
+    const seq = ++this.runSeq
+    this.cancelled = false
+
+    const tier = options.tier ?? 'high-accuracy'
+    const audioDurationSec = options.audioDurationSec ?? 5
+    const timeoutMs = options.timeoutMs ?? 20000
+    const loadAssetsFn = options.loadAssets ?? ((t) => window.api.asrLoadAssets(t))
+
+    const loaded = await loadAssetsFn(tier)
+    if (this.cancelled || seq !== this.runSeq) {
+      throw new Error('Speed test cancelled')
+    }
+    if (!loaded.ok) {
+      throw new Error(loaded.error)
+    }
+
+    const worker = (options.createWorker ?? defaultCreateWorker)()
+    this.worker = worker
+
+    try {
+      return await new Promise<AsrTierBenchmarkResult>((resolve, reject) => {
+        let settled = false
+        const timer = setTimeout(() => {
+          if (settled) return
+          settled = true
+          reject(new Error('Hardware speed test timed out'))
+        }, timeoutMs)
+
+        const finishResolve = (res: AsrTierBenchmarkResult): void => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          resolve(res)
+        }
+
+        const finishReject = (err: Error): void => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          reject(err)
+        }
+
+        worker.onmessage = (ev: MessageEvent<AsrWorkerOutMessage>) => {
+          if (this.cancelled) {
+            finishReject(new Error('Speed test cancelled'))
+            return
+          }
+          const msg = ev.data
+          if (!msg) return
+
+          if (msg.type === 'ready') {
+            worker.postMessage({ type: 'benchmark', audioDurationSec })
+            return
+          }
+
+          if (msg.type === 'benchmark_result') {
+            finishResolve(evaluateBenchmark(msg.rtf, msg.p95ChunkMs))
+            return
+          }
+
+          if (msg.type === 'error') {
+            finishReject(new Error(msg.error || 'Benchmark failed in ASR worker'))
+          }
+        }
+
+        worker.onerror = (err: ErrorEvent) => {
+          finishReject(new Error(err?.message || 'ASR worker crashed during speed test'))
+        }
+
+        const assets = loaded.assets
+        const transfer: Transferable[] = [
+          assets.glueJs.buffer,
+          assets.wasmBinary.buffer,
+          assets.encoder.buffer,
+          assets.decoder.buffer,
+          assets.joiner.buffer,
+          assets.tokens.buffer
+        ]
+        worker.postMessage({ type: 'init', assets }, transfer)
+      })
+    } finally {
+      this.cleanupWorker()
+    }
+  }
+}
+

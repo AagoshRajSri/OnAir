@@ -64,8 +64,8 @@ export function applySettingsToDOM(settings: Settings): void {
   // ── UI chrome tokens ─────────────────────────────────────────
   const accent = settings.uiAccentColor ?? '#f59e0b'
   root.style.setProperty('--ui-accent', accent)
-  // Derive a dim version of the accent (20% opacity)
-  root.style.setProperty('--ui-accent-dim', `${accent}33`)
+  // Derive a dim version of the accent (28% mix for readable ::highlight read-trail contrast)
+  root.style.setProperty('--ui-accent-dim', `color-mix(in srgb, ${accent} 28%, transparent)`)
 
   const surface = settings.uiSurfaceColor ?? '#0d0d0d'
   root.style.setProperty('--ui-surface', surface)

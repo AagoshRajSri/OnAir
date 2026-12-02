@@ -9,6 +9,10 @@ export type ThemeId =
 
 export type ReadingMode = 'flow' | 'rsvp' | 'bionic'
 
+export type VoiceAcousticMode = 'auto' | 'earphones' | 'speakers'
+
+export type VoiceModelTier = 'standard' | 'high-accuracy'
+
 export type AIProviderId = 'ollama' | 'openai' | 'anthropic' | 'gemini' | 'groq'
 
 export type AITransformKind = 'summarize' | 'bullets' | 'simplify'
@@ -33,6 +37,7 @@ export type ShortcutId =
   | 'openSettings'
   | 'openPrompt'
   | 'cycleMode'
+  | 'toggleVoiceSync'
 
 export interface Settings {
   version: 1
@@ -78,6 +83,17 @@ export interface Settings {
   autoScrollOnStream: boolean // automatically start scrolling when an LLM answer begins streaming
   pauseScrollOnHover: boolean
   autoScrollLoop: boolean
+  // ── Voice Sync ──────────────────────────────────────────────
+  voiceSyncEnabled: boolean
+  voiceMicDeviceId: string        // '' = system default
+  voiceLoopbackDeviceId: string   // 'wasapi-loopback' or explicit virtual cable ID
+  voiceAcousticMode: VoiceAcousticMode
+  voiceBleedRatio: number         // 1.0–3.0
+  voiceLookaheadWords: number     // 4–32
+  voiceNlmsEnabled: boolean       // opt-in NLMS loopback bleed suppressor (Experimental)
+  voiceBrowserDspEnabled: boolean // WebRTC NS/AGC (on by default for built-in mics; turn off for studio/USB mics)
+  voiceModelTier: VoiceModelTier  // 'standard' | 'high-accuracy' offline WASM streaming ASR tier
+  voiceHighAccuracyBenchmark: AsrTierBenchmarkResult | null // one-time / manual speed test result for high-accuracy tier
   // ── Tabs & Clipboard ────────────────────────────────────────
   openLastSessionOnStartup: boolean // true = open last session on startup; false = start with a new tab
   openInNewTab: boolean      // open non-bridge imports in a new tab vs replace current
@@ -152,6 +168,17 @@ export const DEFAULT_SETTINGS: Settings = {
   autoScrollOnStream: true,
   pauseScrollOnHover: false,
   autoScrollLoop: false,
+  // Voice Sync
+  voiceSyncEnabled: false,
+  voiceMicDeviceId: '',
+  voiceLoopbackDeviceId: 'wasapi-loopback',
+  voiceAcousticMode: 'auto',
+  voiceBleedRatio: 1.35,
+  voiceLookaheadWords: 16,
+  voiceNlmsEnabled: false,
+  voiceBrowserDspEnabled: true,
+  voiceModelTier: 'standard',
+  voiceHighAccuracyBenchmark: null,
   // Tabs & Clipboard
   openLastSessionOnStartup: false,
   openInNewTab: true,
@@ -198,7 +225,8 @@ export const DEFAULT_SETTINGS: Settings = {
     back: 'Ctrl+Alt+B',
     openSettings: 'Ctrl+Alt+S',
     openPrompt: 'Ctrl+Alt+P',
-    cycleMode: 'Ctrl+Alt+M'
+    cycleMode: 'Ctrl+Alt+M',
+    toggleVoiceSync: 'Ctrl+Alt+K'
   }
 }
 
@@ -286,7 +314,14 @@ export const IPC = {
   updateDownload: 'update:download',
   updateInstall: 'update:install',
   updateStatusGet: 'update:status-get',
-  updateStatus: 'update:status'
+  updateStatus: 'update:status',
+  voiceLoopbackArm: 'voice:loopback-arm',
+  asrStatusGet: 'asr:status-get',
+  asrDownloadStart: 'asr:download-start',
+  asrDownloadCancel: 'asr:download-cancel',
+  asrDeleteCache: 'asr:delete-cache',
+  asrLoadAssets: 'asr:load-assets',
+  asrDownloadProgress: 'asr:download-progress'
 } as const
 
 export type UpdateState =
@@ -374,3 +409,72 @@ export interface MetricsMarkPayload {
   phase: 'start' | 'end' | 'duration'
   timeMs: number
 }
+
+export type AsrDownloadState =
+  | 'idle'
+  | 'downloading'
+  | 'verifying'
+  | 'completed'
+  | 'cancelled'
+  | 'error'
+
+export interface AsrDownloadProgress {
+  state: AsrDownloadState
+  tier?: VoiceModelTier
+  file: string
+  downloadedBytes: number
+  totalBytes: number
+  percent: number
+  error?: string
+}
+
+export interface AsrTierBenchmarkResult {
+  passed: boolean
+  rtf: number
+  p95ChunkMs: number
+  testedAt: number
+}
+
+export interface AsrTierStatus {
+  tier: VoiceModelTier
+  installed: boolean
+  version: string
+  totalBytes: number
+  downloading: boolean
+  error?: string
+}
+
+export interface AsrCacheStatus {
+  installed: boolean
+  vadInstalled?: boolean
+  hasLegacyCache?: boolean
+  legacyVersions?: string[]
+  version: string
+  tier?: VoiceModelTier
+  totalBytes: number
+  vadBytes?: number
+  tiers?: Record<VoiceModelTier, AsrTierStatus>
+  downloading: boolean
+  downloadingTier?: VoiceModelTier | null
+  error?: string
+}
+
+export interface AsrAssetsPayload {
+  glueJs: Uint8Array
+  wasmBinary: Uint8Array
+  encoder: Uint8Array
+  decoder: Uint8Array
+  joiner: Uint8Array
+  tokens: Uint8Array
+}
+
+export interface VadAssetsPayload {
+  vadGlueJs: Uint8Array    // sherpa-onnx-wasm-main-vad.js (Emscripten glue)
+  vadWrapperJs: Uint8Array // sherpa-onnx-vad.js (createVad / Vad class)
+  vadWasmBinary: Uint8Array
+  vadModel: Uint8Array     // silero_vad.onnx extracted from .data file bytes [1076, end]
+}
+
+export type AsrLoadAssetsResult =
+  | { ok: true; assets: AsrAssetsPayload; vadAssets?: VadAssetsPayload }
+  | { ok: false; error: string }

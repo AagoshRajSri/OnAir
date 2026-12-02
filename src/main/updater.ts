@@ -85,6 +85,7 @@ export function initUpdater(): void {
   })
 
   autoUpdater.on('error', (err) => {
+    isInstallingUpdate = false
     emitStatus({
       state: 'error',
       currentVersion: app.getVersion(),

@@ -6,12 +6,21 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type MutableRefObject,
   type ReactElement
 } from 'react'
 import type { Settings, Session, ShortcutId } from '../../../shared/types'
 import { splitSentences, findParagraphStart, clampSentenceIndex } from '../lib/sentences'
 import { tokenizeBionic } from '../lib/bionic'
 import { AutoScroller } from '../lib/autoscroll'
+import {
+  buildDomWordSpans,
+  clearVoiceWordHighlight,
+  highlightVoiceWord,
+  resolveNearestWordIndex,
+  resolveTargetScrollTop,
+  type WordSpan
+} from '../lib/word-y-mapper'
 import { computeStageOptics, isDarkColor } from '../lib/optics'
 import { getThemeColors } from '../lib/themes'
 import {
@@ -29,6 +38,8 @@ import {
   IconPlay,
   IconPlus
 } from './Icons'
+
+const EMPTY_WORD_SPANS: WordSpan[] = []
 
 function BionicText({ text, strength }: { text: string; strength: number }): ReactElement {
   const segments = useMemo(() => tokenizeBionic(text, strength), [text, strength])
@@ -62,6 +73,10 @@ interface ReaderProps {
   onStepAnswer: (delta: -1 | 1) => void
   onSettingsChange: (patch: Partial<Settings>) => void
   onScrollingChange?: (scrolling: boolean) => void
+  voiceSyncEnabled?: boolean
+  voiceAnchorWordIndex?: number
+  voiceScrollDriverRef?: MutableRefObject<((targetWordIndex: number | null) => void) | null>
+  onVoiceReanchor?: (wordIndex: number) => void
 }
 
 export default function Reader({
@@ -77,10 +92,16 @@ export default function Reader({
   onSentenceChange,
   onStepAnswer,
   onSettingsChange,
-  onScrollingChange
+  onScrollingChange,
+  voiceSyncEnabled = false,
+  voiceAnchorWordIndex = 0,
+  voiceScrollDriverRef,
+  onVoiceReanchor
 }: ReaderProps): ReactElement {
   const containerRef = useRef<HTMLDivElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
   const progressFillRef = useRef<HTMLDivElement>(null)
+  const endBannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [sentenceIndex, setSentenceIndex] = useState(0)
   const sentenceIndexRef = useRef(0)
   const [scrolling, setScrolling] = useState(false)
@@ -105,10 +126,139 @@ export default function Reader({
   const finishedScrollKeyRef = useRef<string | null>(null)
   const userPausedStreamKeyRef = useRef<string | null>(null)
 
+  const hasText = text.length > 0
   const displayText = useMemo(
     () => (settings.smartReflow && text ? reflowWrappedText(text) : text),
     [text, settings.smartReflow]
   )
+
+  const wordSpansRef = useRef<WordSpan[]>(EMPTY_WORD_SPANS)
+  const voiceAnchorWordIndexRef = useRef(voiceAnchorWordIndex)
+  voiceAnchorWordIndexRef.current = voiceAnchorWordIndex
+  const pendingManualScrollRef = useRef(false)
+  const onVoiceReanchorRef = useRef(onVoiceReanchor)
+  onVoiceReanchorRef.current = onVoiceReanchor
+
+  useLayoutEffect(() => {
+    if (!voiceSyncEnabled || settings.pageMode || settings.readingMode === 'rsvp') {
+      wordSpansRef.current = EMPTY_WORD_SPANS
+      clearVoiceWordHighlight()
+      return
+    }
+    const contentEl = contentRef.current
+    if (!contentEl) {
+      wordSpansRef.current = EMPTY_WORD_SPANS
+      clearVoiceWordHighlight()
+      return
+    }
+    wordSpansRef.current = buildDomWordSpans(contentEl)
+  }, [voiceSyncEnabled, settings.pageMode, settings.readingMode, settings.bionicStrength, displayText, scrollSessionKey])
+
+  useEffect(() => {
+    const scroller = scrollerRef.current
+    const container = containerRef.current
+    if (!voiceSyncEnabled || settings.pageMode || settings.readingMode === 'rsvp' || !hasText || !container) {
+      scroller.stopVoice()
+      return
+    }
+    scroller.startVoice(container, (scrollTop) => {
+      const contentEl = contentRef.current
+      if (!contentEl) return
+      const nearest = resolveNearestWordIndex(
+        container,
+        contentEl,
+        scrollTop,
+        wordSpansRef.current
+      )
+      onVoiceReanchorRef.current?.(nearest)
+    })
+    const contentEl = contentRef.current
+    if (contentEl && wordSpansRef.current.length > 0) {
+      const target = resolveTargetScrollTop(
+        container,
+        contentEl,
+        voiceAnchorWordIndexRef.current,
+        wordSpansRef.current
+      )
+      scroller.setVoiceTargetScrollTop(target)
+    }
+    return () => {
+      scroller.stopVoice()
+    }
+  }, [voiceSyncEnabled, settings.pageMode, settings.readingMode, hasText])
+
+  // Imperative 30 Hz scroll target setter: updates AutoScroller without triggering React re-renders
+  useEffect(() => {
+    if (!voiceScrollDriverRef) return
+    if (!voiceSyncEnabled || settings.pageMode || settings.readingMode === 'rsvp') {
+      voiceScrollDriverRef.current = null
+      return
+    }
+    voiceScrollDriverRef.current = (targetWordIdx: number | null) => {
+      const container = containerRef.current
+      const contentEl = contentRef.current
+      if (!container || !contentEl) return
+      if (targetWordIdx === null) {
+        scrollerRef.current.setVoiceTargetScrollTop(null)
+        return
+      }
+      const target = resolveTargetScrollTop(
+        container,
+        contentEl,
+        targetWordIdx,
+        wordSpansRef.current
+      )
+      scrollerRef.current.setVoiceTargetScrollTop(target)
+    }
+    return () => {
+      voiceScrollDriverRef.current = null
+    }
+  }, [voiceScrollDriverRef, voiceSyncEnabled, settings.pageMode, settings.readingMode])
+
+  useLayoutEffect(() => {
+    if (!voiceSyncEnabled || settings.pageMode || settings.readingMode === 'rsvp') {
+      clearVoiceWordHighlight()
+      return
+    }
+    const container = containerRef.current
+    const contentEl = contentRef.current
+    if (!container || !contentEl) {
+      clearVoiceWordHighlight()
+      return
+    }
+    const spans = wordSpansRef.current
+    highlightVoiceWord(contentEl, voiceAnchorWordIndex, spans)
+
+    const target = resolveTargetScrollTop(
+      container,
+      contentEl,
+      voiceAnchorWordIndex,
+      spans
+    )
+    scrollerRef.current.setVoiceTargetScrollTop(target)
+  }, [
+    voiceSyncEnabled,
+    settings.pageMode,
+    settings.readingMode,
+    settings.bionicStrength,
+    settings.fontFamily,
+    settings.fontWeight,
+    settings.textAlign,
+    settings.fontSize,
+    settings.lineHeight,
+    settings.letterSpacing,
+    settings.padding,
+    settings.maxContentWidth,
+    settings.responsiveScale,
+    settings.theme,
+    settings.bgColor,
+    settings.textColor,
+    stageSize.width,
+    stageSize.height,
+    voiceAnchorWordIndex,
+    displayText,
+    scrollSessionKey
+  ])
 
   const prevScrollAnchorRef = useRef({
     sessionKey: prevSessionKeyRef.current,
@@ -122,7 +272,6 @@ export default function Reader({
     [settings.pageMode, displayText]
   )
   const hasContent = displayText.trim().length > 0
-  const hasText = text.length > 0
   const showMediumMetrics = !compactMode && stageSize.width >= 440
   const wordCount = useMemo(
     () => (showMediumMetrics ? countWords(displayText) : 0),
@@ -281,6 +430,7 @@ export default function Reader({
       if (containerRef.current) {
         containerRef.current.scrollTop = 0
         savedScrollTopRef.current = 0
+        scrollerRef.current.syncScrollPosition(0)
       }
       updateScrollTelemetry()
       return
@@ -304,14 +454,26 @@ export default function Reader({
   )
 
   const startScroll = useCallback(() => {
+    if (voiceSyncEnabled) {
+      // Clicking manual Scroll (or pressing Space) while Voice-Sync is active hands off cleanly to timed auto-scroll
+      pendingManualScrollRef.current = true
+      onSettingsChange({ voiceSyncEnabled: false })
+      return
+    }
     const container = containerRef.current
     if (!container) return
+    if (endBannerTimerRef.current !== null) {
+      clearTimeout(endBannerTimerRef.current)
+      endBannerTimerRef.current = null
+      setShowEnd(false)
+    }
     const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight)
     const atBottom = maxScroll > 0 && container.scrollTop >= maxScroll - 2
     if (atBottom && (finishedScrollKeyRef.current === scrollSessionKeyRef.current || !isStreamingRef.current)) {
       finishedScrollKeyRef.current = null
       container.scrollTop = 0
       savedScrollTopRef.current = 0
+      scrollerRef.current.syncScrollPosition(0)
     }
     scrollerRef.current.setStreaming(isStreaming)
     scrollerRef.current.setLoop(settings.autoScrollLoop)
@@ -324,7 +486,13 @@ export default function Reader({
         }
         setScrolling(false)
         setShowEnd(true)
-        setTimeout(() => setShowEnd(false), 1500)
+        if (endBannerTimerRef.current !== null) {
+          clearTimeout(endBannerTimerRef.current)
+        }
+        endBannerTimerRef.current = setTimeout(() => {
+          endBannerTimerRef.current = null
+          setShowEnd(false)
+        }, 1500)
       },
       (avgFps, over33Pct) => {
         window.api.metricsMark({
@@ -340,7 +508,17 @@ export default function Reader({
       }
     )
     setScrolling(true)
-  }, [settings.autoScrollSpeed, settings.autoScrollLoop, isStreaming])
+  }, [voiceSyncEnabled, settings.autoScrollSpeed, settings.autoScrollLoop, isStreaming, onSettingsChange])
+
+  // Complete queued manual Scroll start right after handing off from Voice-Sync
+  useEffect(() => {
+    if (!voiceSyncEnabled && pendingManualScrollRef.current) {
+      pendingManualScrollRef.current = false
+      if (!settings.pageMode && settings.readingMode !== 'rsvp' && hasText) {
+        startScroll()
+      }
+    }
+  }, [voiceSyncEnabled, settings.pageMode, settings.readingMode, hasText, startScroll])
 
   const stopScroll = useCallback(() => {
     scrollerRef.current.stop()
@@ -374,10 +552,15 @@ export default function Reader({
     onScrollingChange?.(settings.readingMode === 'rsvp' ? false : scrolling)
   }, [scrolling, settings.readingMode, onScrollingChange])
 
-  // Cleanup autoscroller RAF on unmount
+  // Cleanup autoscroller RAF, highlights, and timers on unmount
   useEffect(() => {
     const scroller = scrollerRef.current
     return () => {
+      if (endBannerTimerRef.current !== null) {
+        clearTimeout(endBannerTimerRef.current)
+        endBannerTimerRef.current = null
+      }
+      clearVoiceWordHighlight()
       scroller.stop()
       onScrollingChange?.(false)
     }
@@ -395,6 +578,7 @@ export default function Reader({
     if (
       isStreaming &&
       settings.autoScrollOnStream &&
+      !voiceSyncEnabled &&
       !settings.pageMode &&
       settings.readingMode !== 'rsvp' &&
       displayText.trim().length > 0 &&
@@ -407,6 +591,7 @@ export default function Reader({
   }, [
     isStreaming,
     settings.autoScrollOnStream,
+    voiceSyncEnabled,
     settings.pageMode,
     settings.readingMode,
     displayText,
@@ -692,12 +877,12 @@ export default function Reader({
           onKeyDown={handleKeyDown}
           onWheel={handleWheel}
           onMouseEnter={() => {
-            if (settings.pauseScrollOnHover && scrollerRef.current.isRunning()) {
+            if (!voiceSyncEnabled && settings.pauseScrollOnHover && scrollerRef.current.isRunning()) {
               scrollerRef.current.setHoverPaused(true)
             }
           }}
           onMouseLeave={() => {
-            if (settings.pauseScrollOnHover) {
+            if (!voiceSyncEnabled && settings.pauseScrollOnHover) {
               scrollerRef.current.setHoverPaused(false)
             }
           }}
@@ -709,7 +894,7 @@ export default function Reader({
           }}
           style={{ flex: 1, minHeight: 0, outline: 'none' }}
         >
-          <div className="reader-content">
+          <div className="reader-content" ref={contentRef}>
             {settings.pageMode ? (
               <span data-i={clampedIndex}>
                 {isBionic ? (

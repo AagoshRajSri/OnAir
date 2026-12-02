@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, createElement } from 'react'
+import { act, createElement, Profiler } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { readFileSync } from 'fs'
 import { resolve } from 'path'
@@ -309,5 +309,158 @@ describe('Compact UI icons, Ghost edge glow & left-only scrollable toolbars', ()
       const content = readFileSync(resolve(__dirname, rel), 'utf8')
       expect(content).not.toMatch(/\stitle=/)
     }
+  })
+
+  it('bypasses React re-renders during 30 Hz imperative voice coasting via voiceScrollDriverRef', () => {
+    const driverRef: { current: ((targetWordIndex: number | null) => void) | null } = {
+      current: null
+    }
+    let renderCount = 0
+    const noop = (): void => {}
+    const settings: Settings = {
+      ...DEFAULT_SETTINGS,
+      voiceSyncEnabled: true,
+      readingMode: 'bionic',
+      pageMode: false
+    }
+
+    act(() => {
+      root.render(
+        createElement(
+          Profiler,
+          {
+            id: 'reader-voice-coasting',
+            onRender: () => {
+              renderCount++
+            }
+          },
+          createElement(Reader, {
+            text: 'alpha bravo charlie delta echo foxtrot',
+            settings,
+            currentSession: null,
+            tabIndex: 0,
+            tabCount: 1,
+            commandEvent: null,
+            voiceSyncEnabled: true,
+            voiceAnchorWordIndex: 0,
+            voiceScrollDriverRef: driverRef,
+            onSentenceChange: noop,
+            onStepAnswer: noop,
+            onSettingsChange: noop
+          })
+        )
+      )
+    })
+
+    expect(typeof driverRef.current).toBe('function')
+    const baselineRenders = renderCount
+
+    for (let i = 1; i <= 30; i++) {
+      driverRef.current?.(i * 0.1)
+    }
+    driverRef.current?.(null)
+
+    expect(renderCount).toBe(baselineRenders)
+  })
+
+  it('rebinds AutoScroller when script arrives after Voice-Sync starts and lets bottom-right Scroll hand off from Voice-Sync', () => {
+    const driverRef: { current: ((targetWordIndex: number | null) => void) | null } = {
+      current: null
+    }
+    const rafMock = vi.fn(() => 1)
+    vi.stubGlobal('requestAnimationFrame', rafMock)
+    vi.stubGlobal('cancelAnimationFrame', vi.fn())
+
+    const onSettingsChange = vi.fn()
+    const onScrollingChange = vi.fn()
+    const noop = (): void => {}
+    let settings: Settings = {
+      ...DEFAULT_SETTINGS,
+      voiceSyncEnabled: true,
+      readingMode: 'bionic',
+      pageMode: false
+    }
+
+    // 1. Mount while empty (`text: ''`) with Voice-Sync ON
+    act(() => {
+      root.render(
+        createElement(Reader, {
+          text: '',
+          settings,
+          currentSession: null,
+          tabIndex: 0,
+          tabCount: 1,
+          commandEvent: null,
+          voiceSyncEnabled: true,
+          voiceAnchorWordIndex: 0,
+          voiceScrollDriverRef: driverRef,
+          onSentenceChange: noop,
+          onStepAnswer: noop,
+          onSettingsChange,
+          onScrollingChange
+        })
+      )
+    })
+
+    // 2. Load overflowing script -> Reader swaps to live .reader-container and must bind AutoScroller to it
+    const longScript = Array.from({ length: 80 }, (_, i) => `word${i}`).join(' ')
+    act(() => {
+      root.render(
+        createElement(Reader, {
+          text: longScript,
+          settings,
+          currentSession: null,
+          tabIndex: 0,
+          tabCount: 1,
+          commandEvent: null,
+          voiceSyncEnabled: true,
+          voiceAnchorWordIndex: 40,
+          voiceScrollDriverRef: driverRef,
+          onSentenceChange: noop,
+          onStepAnswer: noop,
+          onSettingsChange,
+          onScrollingChange
+        })
+      )
+    })
+
+    const liveContainer = host.querySelector('.reader-container') as HTMLDivElement | null
+    expect(liveContainer).not.toBeNull()
+    Object.defineProperty(liveContainer!, 'scrollHeight', { value: 2400, configurable: true })
+    Object.defineProperty(liveContainer!, 'clientHeight', { value: 400, configurable: true })
+
+    // 3. Clicking bottom-right Scroll button while Voice-Sync is ON hands off by turning off Voice-Sync
+    const scrollBtn = host.querySelector(
+      'button[aria-label*="teleprompter scroll"]'
+    ) as HTMLButtonElement | null
+    expect(scrollBtn).not.toBeNull()
+    act(() => {
+      scrollBtn!.click()
+    })
+    expect(onSettingsChange).toHaveBeenCalledWith({ voiceSyncEnabled: false })
+
+    // 4. Parent updates settings.voiceSyncEnabled=false -> queued manual Scroll auto-starts cleanly
+    settings = { ...settings, voiceSyncEnabled: false }
+    act(() => {
+      root.render(
+        createElement(Reader, {
+          text: longScript,
+          settings,
+          currentSession: null,
+          tabIndex: 0,
+          tabCount: 1,
+          commandEvent: null,
+          voiceSyncEnabled: false,
+          voiceAnchorWordIndex: 40,
+          voiceScrollDriverRef: driverRef,
+          onSentenceChange: noop,
+          onStepAnswer: noop,
+          onSettingsChange,
+          onScrollingChange
+        })
+      )
+    })
+    expect(onScrollingChange).toHaveBeenLastCalledWith(true)
+    vi.unstubAllGlobals()
   })
 })

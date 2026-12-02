@@ -38,16 +38,32 @@ const VALID_AI_PROVIDERS: Set<AIProviderId> = new Set([
   'groq'
 ])
 
+const SESSION_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/
+
+function assertValidSessionId(id: string): string {
+  if (typeof id !== 'string' || !SESSION_ID_RE.test(id)) {
+    throw new Error(`Invalid session ID: ${String(id)}`)
+  }
+  return id
+}
+
 // ─── Atomic write ──────────────────────────────────────────────
 async function atomicWrite(filePath: string, data: string): Promise<void> {
-  const tmp = `${filePath}.tmp`
-  await fs.writeFile(tmp, data, 'utf-8')
-  await fs.rename(tmp, filePath)
+  const unique = `${process.pid}.${Date.now()}.${randomBytes(4).toString('hex')}`
+  const tmp = `${filePath}.${unique}.tmp`
+  try {
+    await fs.writeFile(tmp, data, 'utf-8')
+    await fs.rename(tmp, filePath)
+  } catch (err) {
+    await fs.unlink(tmp).catch(() => {})
+    throw err
+  }
 }
 
 // ─── Settings ─────────────────────────────────────────────────
 let cachedSettings: Settings | null = null
 let settingsDebounce: ReturnType<typeof setTimeout> | null = null
+let pendingSettingsWaiters: Array<{ resolve: () => void; reject: (err: unknown) => void }> = []
 
 function isValidBridgeToken(token: unknown): token is string {
   return typeof token === 'string' && /^[0-9a-f]{64}$/i.test(token)
@@ -161,6 +177,16 @@ function clampSettings(s: Settings): Settings {
     typeof s.ollamaUrl === 'string' && s.ollamaUrl.trim()
       ? s.ollamaUrl.trim().replace(/\/+$/, '')
       : 'http://127.0.0.1:11434'
+  const cleanShortcuts = { ...DEFAULT_SETTINGS.shortcuts }
+  if (s.shortcuts && typeof s.shortcuts === 'object') {
+    for (const k of Object.keys(DEFAULT_SETTINGS.shortcuts) as Array<keyof Settings['shortcuts']>) {
+      const val = s.shortcuts[k]
+      if (typeof val === 'string') {
+        cleanShortcuts[k] = val
+      }
+    }
+  }
+  s.shortcuts = cleanShortcuts
   return s
 }
 
@@ -207,17 +233,37 @@ export async function loadSettings(): Promise<Settings> {
   return cachedSettings
 }
 
+export async function flushSettings(): Promise<void> {
+  if (settingsDebounce) {
+    clearTimeout(settingsDebounce)
+    settingsDebounce = null
+  }
+  const waiters = pendingSettingsWaiters
+  pendingSettingsWaiters = []
+  try {
+    if (cachedSettings) {
+      await fs.mkdir(getUserDataPath(), { recursive: true })
+      await atomicWrite(getSettingsPath(), JSON.stringify(cachedSettings, null, 2))
+    }
+    for (const w of waiters) w.resolve()
+  } catch (err) {
+    for (const w of waiters) w.reject(err)
+    throw err
+  }
+}
+
 export async function saveSettings(s: Settings): Promise<void> {
   cachedSettings = clampSettings(s)
-  const settingsPath = getSettingsPath()
   if (settingsDebounce) clearTimeout(settingsDebounce)
-  return new Promise((resolve) => {
-    settingsDebounce = setTimeout(async () => {
-      if (cachedSettings) {
-        await atomicWrite(settingsPath, JSON.stringify(cachedSettings, null, 2))
-      }
-      resolve()
+  return new Promise((resolve, reject) => {
+    pendingSettingsWaiters.push({ resolve, reject })
+    settingsDebounce = setTimeout(() => {
+      settingsDebounce = null
+      void flushSettings().catch(() => {
+        /* individual waiter promises are already rejected inside flushSettings() */
+      })
     }, 200)
+    settingsDebounce.unref?.()
   })
 }
 
@@ -250,6 +296,7 @@ export async function listSessions(): Promise<Session[]> {
 }
 
 export async function loadSession(id: string): Promise<Session | null> {
+  if (typeof id !== 'string' || !SESSION_ID_RE.test(id)) return null
   await ensureSessionsDir()
   try {
     const raw = await fs.readFile(join(getSessionsDir(), `${id}.json`), 'utf-8')
@@ -260,11 +307,13 @@ export async function loadSession(id: string): Promise<Session | null> {
 }
 
 export async function saveSession(session: Session): Promise<void> {
+  const safeId = assertValidSessionId(session?.id)
   await ensureSessionsDir()
-  await atomicWrite(join(getSessionsDir(), `${session.id}.json`), JSON.stringify(session, null, 2))
+  await atomicWrite(join(getSessionsDir(), `${safeId}.json`), JSON.stringify(session, null, 2))
 }
 
 export async function deleteSession(id: string): Promise<void> {
+  if (typeof id !== 'string' || !SESSION_ID_RE.test(id)) return
   await ensureSessionsDir()
   try {
     await fs.unlink(join(getSessionsDir(), `${id}.json`))

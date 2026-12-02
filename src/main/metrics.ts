@@ -84,7 +84,8 @@ export class Metrics {
   }
 
   handleMark(payload: MetricsMarkPayload): void {
-    if (!this.enabled) return
+    if (!this.enabled || !payload || typeof payload.metric !== 'string') return
+    if (typeof payload.timeMs !== 'number' || !Number.isFinite(payload.timeMs)) return
     if (payload.phase === 'start') {
       this.start(payload.metric, payload.timeMs)
     } else if (payload.phase === 'end') {
@@ -95,17 +96,19 @@ export class Metrics {
   }
 
   async record(metric: string, milliseconds: number): Promise<void> {
-    if (!this.enabled) return
-    this.writeQueue = this.writeQueue.then(async () => {
-      await this.init()
-      const trial = (this.trials.get(metric) ?? 0) + 1
-      this.trials.set(metric, trial)
-      await fs.appendFile(
-        this.getOutputPath(),
-        `${metric},${trial},${milliseconds.toFixed(3)}\n`,
-        'utf-8'
-      )
-    })
+    if (!this.enabled || !Number.isFinite(milliseconds)) return
+    this.writeQueue = this.writeQueue
+      .catch(() => {})
+      .then(async () => {
+        await this.init()
+        const trial = (this.trials.get(metric) ?? 0) + 1
+        this.trials.set(metric, trial)
+        await fs.appendFile(
+          this.getOutputPath(),
+          `${metric},${trial},${milliseconds.toFixed(3)}\n`,
+          'utf-8'
+        )
+      })
     return this.writeQueue
   }
 }

@@ -43,6 +43,7 @@ export class BridgeContentIngestor {
     const prevSeq = this.lastSeqById.get(id) ?? -1
     if (seq <= prevSeq) return false
 
+    this.lastSeqById.delete(id)
     this.lastSeqById.set(id, seq)
     if (this.lastSeqById.size > MAX_TRACKED_IDS) {
       const oldestKey = this.lastSeqById.keys().next().value

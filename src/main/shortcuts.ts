@@ -15,6 +15,7 @@ import {
 
 let registeredKeys: string[] = []
 let currentConflicts: ShortcutId[] = []
+let registerSeq = 0
 
 setGhostShortcutConflictChecker(() => currentConflicts.includes('toggleGhost'))
 
@@ -23,8 +24,12 @@ export function getShortcutConflicts(): ShortcutId[] {
 }
 
 export async function registerShortcuts(): Promise<ShortcutId[]> {
+  const seq = ++registerSeq
   unregisterAll()
   const settings = await loadSettings()
+  if (seq !== registerSeq) {
+    return [...currentConflicts]
+  }
 
   const sendCommand = (cmd: ShortcutId): void => {
     const win = getMainWindow()
@@ -113,14 +118,21 @@ export async function registerShortcuts(): Promise<ShortcutId[]> {
       exitGhostAndFocus()
       sendCommand('openPrompt')
     },
-    cycleMode: () => sendCommand('cycleMode')
+    cycleMode: () => sendCommand('cycleMode'),
+    toggleVoiceSync: () => sendCommand('toggleVoiceSync')
   }
 
   const conflicts: ShortcutId[] = []
 
   for (const [id, accelerator] of Object.entries(settings.shortcuts) as [ShortcutId, string][]) {
-    if (!accelerator) continue
-    const success = globalShortcut.register(accelerator, shortcutMap[id])
+    const handler = Object.prototype.hasOwnProperty.call(shortcutMap, id) ? shortcutMap[id] : undefined
+    if (!handler || typeof accelerator !== 'string' || !accelerator) continue
+    let success = false
+    try {
+      success = globalShortcut.register(accelerator, handler)
+    } catch {
+      success = false
+    }
     if (!success) {
       conflicts.push(id)
     } else {
