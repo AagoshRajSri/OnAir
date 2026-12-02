@@ -237,7 +237,7 @@ export class LoopbackBleedSuppressor {
     this.eps = eps
   }
 
-  process(micFrame: Float32Array, loopbackFrame: Float32Array | null): Float32Array {
+  process(micFrame: Float32Array, loopbackFrame: Float32Array | null, inPlace = false): Float32Array {
     if (!loopbackFrame || loopbackFrame.length === 0 || micFrame.length === 0) {
       return micFrame
     }
@@ -275,16 +275,12 @@ export class LoopbackBleedSuppressor {
 
     if (this.gain < 0.01) return micFrame
 
-    const out = new Float32Array(micFrame.length)
-    out.set(micFrame)
+    const out = inPlace ? micFrame : new Float32Array(micFrame)
+    const g = this.gain
     for (let i = bestLag; i < n; i++) {
-      out[i] = micFrame[i] - this.gain * loopbackFrame[i - bestLag]
+      out[i] -= g * loopbackFrame[i - bestLag]
     }
     return out
-  }
-
-  getGain(): number {
-    return this.gain
   }
 
   reset(): void {

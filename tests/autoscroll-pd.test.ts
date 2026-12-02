@@ -292,5 +292,34 @@ describe('AutoScroller Voice PD Controller', () => {
     expect(detachedContainer.scrollTop).toBe(0)
     expect(liveContainer.scrollTop).toBeGreaterThan(20)
   })
+
+  it('prevents duplicate RAF loops when start() is called while voiceMode is active and throttles continuous manual reanchor', () => {
+    const scroller = new AutoScroller()
+    const container = makeContainer(0, 2000, 400)
+    const onReanchor = vi.fn()
+
+    scroller.startVoice(container, onReanchor)
+    expect(rafCallbacks.size).toBe(1)
+
+    // Calling start() while voiceMode is active must cancel existing RAF instead of spawning two loops
+    scroller.start(container, 100, () => {})
+    expect(rafCallbacks.size).toBe(1)
+
+    scroller.stop()
+    // Continuous manual scroll frames within 150 ms throttle reanchor to leading + trailing edges
+    container.scrollTop = 100
+    triggerRaf(1016)
+    expect(onReanchor).toHaveBeenCalledTimes(1)
+
+    container.scrollTop = 200
+    triggerRaf(1050)
+    container.scrollTop = 300
+    triggerRaf(1090)
+    expect(onReanchor).toHaveBeenCalledTimes(1)
+
+    triggerRaf(1200)
+    expect(onReanchor).toHaveBeenCalledTimes(2)
+    expect(onReanchor).toHaveBeenLastCalledWith(300)
+  })
 })
 

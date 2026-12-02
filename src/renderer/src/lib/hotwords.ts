@@ -48,11 +48,13 @@ export function extractScriptHotwords(text: string, maxTerms = 40): string[] {
     .replace(MARKDOWN_URL_RE, '$1')
 
   const seenLower = new Set<string>()
-  const scored: Array<{ term: string; priority: number; order: number }> = []
-  let order = 0
+  const b4: string[] = []
+  const b3: string[] = []
+  const b2: string[] = []
+  const b1: string[] = []
 
   const lines = cleaned.split(/\r?\n/)
-  for (const rawLine of lines) {
+  outer: for (const rawLine of lines) {
     // Strip leading markdown header/blockquote/list prefixes
     const line = rawLine.replace(/^\s*(?:#{1,6}\s+|[-*+•>]\s+|\d+[.)]\s+)/, '')
     const rawTokens = line.split(/\s+/)
@@ -75,29 +77,32 @@ export function extractScriptHotwords(text: string, maxTerms = 40): string[] {
       const isTechCompound = /[-']/.test(stripped) || /\d/.test(stripped)
       const isLongRare = stripped.length >= 8
 
-      let priority = 0
-      if (isMixedCase || isTechCompound) {
-        priority = 4
-      } else if (isAllCaps) {
-        priority = 3
-      } else if (isTitleCase && !isSentenceStart) {
-        priority = 3
-      } else if (isLongRare) {
-        priority = 2
-      } else if (isTitleCase && stripped.length >= 5) {
-        priority = 1
-      } else {
-        continue
-      }
-
       if (seenLower.has(lower)) continue
-      seenLower.add(lower)
-      scored.push({ term: stripped, priority, order: order++ })
+
+      if (isMixedCase || isTechCompound) {
+        seenLower.add(lower)
+        b4.push(stripped)
+        if (b4.length >= maxTerms) break outer
+      } else if (isAllCaps || (isTitleCase && !isSentenceStart)) {
+        if (b4.length + b3.length < maxTerms) {
+          seenLower.add(lower)
+          b3.push(stripped)
+        }
+      } else if (isLongRare) {
+        if (b4.length + b3.length + b2.length < maxTerms) {
+          seenLower.add(lower)
+          b2.push(stripped)
+        }
+      } else if (isTitleCase && stripped.length >= 5) {
+        if (b4.length + b3.length + b2.length + b1.length < maxTerms) {
+          seenLower.add(lower)
+          b1.push(stripped)
+        }
+      }
     }
   }
 
-  scored.sort((a, b) => b.priority - a.priority || a.order - b.order)
-  return scored.slice(0, maxTerms).map((s) => s.term)
+  return [...b4, ...b3, ...b2, ...b1].slice(0, maxTerms)
 }
 
 /**
@@ -133,15 +138,20 @@ export function encodeHotwordsForTokensTxt(
   const uppercaseOnly = hasUpperAscii && !hasLowerAscii
   const encodedLines: string[] = []
 
+  const seenClean = new Set<string>()
   for (const term of terms) {
-    let clean = term.replace(/[^A-Za-z0-9']/g, '')
-    if (!clean) continue
-    if (uppercaseOnly) {
-      clean = clean.toUpperCase()
-    }
-    const pieces: string[] = hasWordBoundary ? ['\u2581'] : []
-    let i = 0
-    let ok = true
+    const parts = term.includes('-') ? term.split(/-+/) : [term]
+    for (const part of parts) {
+      let clean = part.replace(/[^A-Za-z0-9']/g, '')
+      if (!clean || clean.length < 2) continue
+      if (uppercaseOnly) {
+        clean = clean.toUpperCase()
+      }
+      if (seenClean.has(clean)) continue
+      seenClean.add(clean)
+      const pieces: string[] = hasWordBoundary ? ['\u2581'] : []
+      let i = 0
+      let ok = true
 
     while (i < clean.length) {
       let matched = ''
@@ -167,8 +177,9 @@ export function encodeHotwordsForTokensTxt(
       i += matchedLength
     }
 
-    if (ok && pieces.length > (hasWordBoundary ? 1 : 0)) {
-      encodedLines.push(pieces.join(' '))
+      if (ok && pieces.length > (hasWordBoundary ? 1 : 0)) {
+        encodedLines.push(pieces.join(' '))
+      }
     }
   }
 

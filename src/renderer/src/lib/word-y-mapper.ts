@@ -18,8 +18,8 @@ export interface WordSpan {
 
 const LEAD_NON_ALNUM_RE = /^[^\p{L}\p{N}]+/u
 const TRAIL_NON_ALNUM_RE = /[^\p{L}\p{N}]+$/u
-const MD_LINK_TAIL_RE = /\]\((?:[^()\s]+|\([^()\s]*\))+(?:\s+"[^"]*")?\)[^\p{L}\p{N}]*$/u
-const MD_IMAGE_SPAN_RE = /!\[[^\]]*\]\((?:[^()\s]+|\([^()\s]*\))+(?:\s+"[^"]*")?\)/g
+const MD_LINK_TAIL_RE = /\]\((?:[^()\s]|\([^()\s]*\))+(?:\s+"[^"]*")?\)[^\p{L}\p{N}]*$/u
+const MD_IMAGE_SPAN_RE = /!\[[^\]]*\]\((?:[^()\s]|\([^()\s]*\))+(?:\s+"[^"]*")?\)/g
 
 function trimMarkdownAndPunctuation(
   chunk: string,
@@ -53,7 +53,7 @@ function trimMarkdownAndPunctuation(
  * `##`, `**`, `-`, `---` and pure punctuation tokens). Matches VoiceAligner's
  * `sourceWordIndex` 1:1. O(N) single pass, zero DOM allocations.
  */
-export function buildWordSpans(text: string): WordSpan[] {
+function buildWordSpans(text: string): WordSpan[] {
   if (!text) return []
   const imageRanges: Array<[number, number]> = []
   if (text.includes('![')) {
@@ -129,6 +129,17 @@ export function buildDomWordSpans(root: HTMLElement): WordSpan[] {
   }
 
   const spans: WordSpan[] = []
+  const fullText = root.textContent ?? ''
+  const imageRanges: Array<[number, number]> = []
+  if (fullText.includes('![')) {
+    MD_IMAGE_SPAN_RE.lastIndex = 0
+    let imgMatch: RegExpExecArray | null
+    while ((imgMatch = MD_IMAGE_SPAN_RE.exec(fullText)) !== null) {
+      imageRanges.push([imgMatch.index, imgMatch.index + imgMatch[0].length])
+    }
+  }
+  let imgCursor = 0
+
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
   let current = walker.nextNode() as Text | null
 
@@ -137,8 +148,20 @@ export function buildDomWordSpans(root: HTMLElement): WordSpan[] {
   let tokenChunks: string[] = []
   let tokenStart = -1
 
-  const flushToken = (): void => {
+  const flushToken = (tokenEnd: number): void => {
     if (tokenStart < 0 || tokenChunks.length === 0) {
+      tokenChunks = []
+      tokenStart = -1
+      return
+    }
+    while (imgCursor < imageRanges.length && imageRanges[imgCursor][1] <= tokenStart) {
+      imgCursor++
+    }
+    if (
+      imgCursor < imageRanges.length &&
+      tokenStart >= imageRanges[imgCursor][0] &&
+      tokenEnd <= imageRanges[imgCursor][1]
+    ) {
       tokenChunks = []
       tokenStart = -1
       return
@@ -155,14 +178,14 @@ export function buildDomWordSpans(root: HTMLElement): WordSpan[] {
     if (val.length > 0) {
       const block = getNearestBlockAncestor(current, root)
       if (prevBlock !== null && block !== prevBlock) {
-        flushToken()
+        flushToken(accumulated)
       }
       prevBlock = block
 
       let i = 0
       while (i < val.length) {
         if (/\s/.test(val[i])) {
-          flushToken()
+          flushToken(accumulated + i)
           while (i < val.length && /\s/.test(val[i])) i++
         } else {
           const runStart = i
@@ -177,7 +200,7 @@ export function buildDomWordSpans(root: HTMLElement): WordSpan[] {
     }
     current = walker.nextNode() as Text | null
   }
-  flushToken()
+  flushToken(accumulated)
 
   return spans
 }
@@ -206,7 +229,13 @@ function getIndexedTextNodes(
     return null
   }
   const cached = domTextIndexCache.get(wordOffsets)
-  if (cached && cached.root === root && (cached.nodes.length === 0 || root.contains(cached.nodes[0].node))) {
+  if (
+    cached &&
+    cached.root === root &&
+    (cached.nodes.length === 0 ||
+      (root.contains(cached.nodes[0].node) &&
+        root.contains(cached.nodes[cached.nodes.length - 1].node)))
+  ) {
     return cached.nodes
   }
 
@@ -293,11 +322,59 @@ function getStartOffset(entry: number | WordSpan): number {
  * the word at `wordIndex`. Falls back to proportional height if Range rects are
  * unavailable (e.g. in headless jsdom).
  */
-export function measureWordContentY(
+interface MeasureContext {
+  containerRectTop: number
+  scrollTop: number
+  isFlippedY: boolean
+  originIsTop: boolean
+  contentRect: DOMRect | null
+}
+
+function readMeasureContext(
+  container: HTMLElement,
+  contentEl: HTMLElement,
+  mirroredY?: boolean
+): MeasureContext {
+  const containerRectTop = container.getBoundingClientRect().top
+  const scrollTop = container.scrollTop
+  let isFlippedY = false
+  let originIsTop = false
+  let contentRect: DOMRect | null = null
+
+  if (mirroredY === true) {
+    isFlippedY = true
+    originIsTop = true
+  } else if (mirroredY === undefined && typeof getComputedStyle === 'function') {
+    const cs = getComputedStyle(contentEl)
+    const tf = cs?.transform ?? ''
+    if (tf && tf !== 'none') {
+      const mat = /^matrix\(\s*[^,]+,\s*[^,]+,\s*[^,]+,\s*([^,]+),/.exec(tf)
+      if (mat && Number(mat[1]) < 0) {
+        isFlippedY = true
+      } else if (/scaleY\(\s*-/i.test(tf) || /scale\(\s*[^,]+,\s*-/i.test(tf)) {
+        isFlippedY = true
+      }
+    }
+    if (isFlippedY) {
+      const origin = cs?.transformOrigin ?? ''
+      originIsTop = /\btop\b|\b0(?:px|%)?\s*$/i.test(origin)
+    }
+  }
+
+  if (isFlippedY) {
+    contentRect = contentEl.getBoundingClientRect()
+  }
+
+  return { containerRectTop, scrollTop, isFlippedY, originIsTop, contentRect }
+}
+
+function measureWordContentYWithCtx(
   container: HTMLElement,
   contentEl: HTMLElement,
   wordIndex: number,
-  wordOffsets: readonly (number | WordSpan)[]
+  wordOffsets: readonly (number | WordSpan)[],
+  ctx?: MeasureContext,
+  mirroredY?: boolean
 ): number {
   const count = wordOffsets.length
   const clampedIdx = Math.max(0, Math.min(wordIndex, Math.max(0, count - 1)))
@@ -314,36 +391,17 @@ export function measureWordContentY(
         range.setStart(loc.node, loc.localOffset)
         range.setEnd(loc.node, Math.min(loc.node.length, loc.localOffset + charLen))
         const rect = range.getBoundingClientRect()
-        const containerRect = container.getBoundingClientRect()
         if (rect && rect.height > 0) {
+          const resolvedCtx = ctx ?? readMeasureContext(container, contentEl, mirroredY)
           const rectCenterY = rect.top + rect.height * 0.5
-          // Account for vertical flip (`mirrorY` → `scale(..., -1)`) on `.reader-content`
-          let isFlippedY = false
-          let originIsTop = false
-          if (typeof getComputedStyle === 'function') {
-            const cs = getComputedStyle(contentEl)
-            const tf = cs?.transform ?? ''
-            if (tf && tf !== 'none') {
-              const mat = /^matrix\(\s*[^,]+,\s*[^,]+,\s*[^,]+,\s*([^,]+),/.exec(tf)
-              if (mat && Number(mat[1]) < 0) {
-                isFlippedY = true
-              } else if (/scaleY\(\s*-/i.test(tf) || /scale\(\s*[^,]+,\s*-/i.test(tf)) {
-                isFlippedY = true
-              }
-            }
-            if (isFlippedY) {
-              const origin = cs?.transformOrigin ?? ''
-              originIsTop = /\btop\b|\b0(?:px|%)?\s*$/i.test(origin)
-            }
-          }
-          if (isFlippedY) {
-            const contentRect = contentEl.getBoundingClientRect()
-            const unflippedTop = originIsTop ? contentRect.bottom : contentRect.top
+          if (resolvedCtx.isFlippedY && resolvedCtx.contentRect) {
+            const cRect = resolvedCtx.contentRect
+            const unflippedTop = resolvedCtx.originIsTop ? cRect.bottom : cRect.top
             return (
-              unflippedTop - containerRect.top + container.scrollTop + (contentRect.bottom - rectCenterY)
+              unflippedTop - resolvedCtx.containerRectTop + resolvedCtx.scrollTop + (cRect.bottom - rectCenterY)
             )
           }
-          return rectCenterY - containerRect.top + container.scrollTop
+          return rectCenterY - resolvedCtx.containerRectTop + resolvedCtx.scrollTop
         }
       } catch {
         /* fallback below */
@@ -358,6 +416,19 @@ export function measureWordContentY(
 }
 
 /**
+ * Measure the content-relative Y offset of `wordIndex` within `container`.
+ */
+export function measureWordContentY(
+  container: HTMLElement,
+  contentEl: HTMLElement,
+  wordIndex: number,
+  wordOffsets: readonly (number | WordSpan)[],
+  mirroredY?: boolean
+): number {
+  return measureWordContentYWithCtx(container, contentEl, wordIndex, wordOffsets, undefined, mirroredY)
+}
+
+/**
  * Resolve `anchorWordIndex` (integer or fractional interpolated index) to a clamped
  * `targetScrollTop` aligned to the `.reading-guide-band` focus line (`FOCUS_FRACTION`).
  */
@@ -365,7 +436,8 @@ export function resolveTargetScrollTop(
   container: HTMLElement,
   contentEl: HTMLElement,
   wordIndex: number,
-  wordOffsets: readonly (number | WordSpan)[]
+  wordOffsets: readonly (number | WordSpan)[],
+  mirroredY?: boolean
 ): number {
   const maxScroll = Math.max(0, container.scrollHeight - container.clientHeight)
   if (maxScroll === 0 || wordOffsets.length === 0) return 0
@@ -376,10 +448,11 @@ export function resolveTargetScrollTop(
   const hi = Math.min(maxIdx, lo + 1)
   const frac = clamped - lo
 
-  const y0 = measureWordContentY(container, contentEl, lo, wordOffsets)
+  const ctx = readMeasureContext(container, contentEl, mirroredY)
+  const y0 = measureWordContentYWithCtx(container, contentEl, lo, wordOffsets, ctx, mirroredY)
   const wordY =
     frac > 0 && hi > lo
-      ? y0 + (measureWordContentY(container, contentEl, hi, wordOffsets) - y0) * frac
+      ? y0 + (measureWordContentYWithCtx(container, contentEl, hi, wordOffsets, ctx, mirroredY) - y0) * frac
       : y0
 
   return Math.max(0, Math.min(maxScroll, wordY - container.clientHeight * FOCUS_FRACTION))
@@ -393,18 +466,20 @@ export function resolveNearestWordIndex(
   container: HTMLElement,
   contentEl: HTMLElement,
   scrollTop: number,
-  wordOffsets: readonly (number | WordSpan)[]
+  wordOffsets: readonly (number | WordSpan)[],
+  mirroredY?: boolean
 ): number {
   const count = wordOffsets.length
   if (count <= 1) return 0
 
   const targetY = scrollTop + container.clientHeight * FOCUS_FRACTION
+  const ctx = readMeasureContext(container, contentEl, mirroredY)
   let lo = 0
   let hi = count - 1
 
   while (lo < hi) {
     const mid = (lo + hi) >> 1
-    const y = measureWordContentY(container, contentEl, mid, wordOffsets)
+    const y = measureWordContentYWithCtx(container, contentEl, mid, wordOffsets, ctx, mirroredY)
     if (y < targetY) {
       lo = mid + 1
     } else {
@@ -413,8 +488,8 @@ export function resolveNearestWordIndex(
   }
 
   if (lo > 0) {
-    const yCurr = measureWordContentY(container, contentEl, lo, wordOffsets)
-    const yPrev = measureWordContentY(container, contentEl, lo - 1, wordOffsets)
+    const yCurr = measureWordContentYWithCtx(container, contentEl, lo, wordOffsets, ctx, mirroredY)
+    const yPrev = measureWordContentYWithCtx(container, contentEl, lo - 1, wordOffsets, ctx, mirroredY)
     if (Math.abs(yPrev - targetY) < Math.abs(yCurr - targetY)) {
       return lo - 1
     }

@@ -35,7 +35,7 @@ function besselI0(x: number): number {
  * @param sampleRateHz Input sample rate in Hz
  * @param beta  Kaiser shape parameter (β ≈ 5.7 for ~60 dB stopband)
  */
-export function designKaiserFir(
+function designKaiserFir(
   numTaps: number,
   cutoffHz: number,
   sampleRateHz: number,
@@ -59,10 +59,12 @@ export function designKaiserFir(
 
 // ─── Polyphase FIR decimator (factor 3, 48 kHz → 16 kHz) ────────────────────
 
-export const FIR_NUM_TAPS = 71 // odd → type-I; 71 gives ≈ 65 dB stopband with β=5.7
-export const FIR_CUTOFF_HZ = 7000
+const FIR_NUM_TAPS = 71 // odd → type-I; 71 gives ≈ 65 dB stopband with β=5.7
+const FIR_CUTOFF_HZ = 7000
 export const FIR_INPUT_RATE_HZ = 48000
-export const FIR_DECIMATE_FACTOR = 3
+const FIR_DECIMATE_FACTOR = 3
+
+const EMPTY_FLOAT32 = new Float32Array(0)
 
 /** Singleton: computed once, shared across all Polyphase instances in the same module. */
 let _kaiserCoeffs: Float32Array | null = null
@@ -86,6 +88,7 @@ export class PolyphaseDecimator {
   private readonly delay: Float32Array // ring-buffer of h.length - 1 samples
   private delayWriteIdx: number
   private subPhase: number // counts input samples mod D
+  private outScratch = EMPTY_FLOAT32
 
   constructor(decimateFactor = FIR_DECIMATE_FACTOR, coeffs?: Float32Array) {
     this.D = decimateFactor
@@ -97,9 +100,10 @@ export class PolyphaseDecimator {
 
   /**
    * Process an input chunk of arbitrary length.
-   * Returns a new Float32Array of roughly Math.floor(input.length / D) samples.
+   * Returns a view into a pre-allocated scratch Float32Array valid until the next process() call.
    */
   process(input: Float32Array): Float32Array {
+    if (input.length === 0) return EMPTY_FLOAT32
     const h = this.h
     const hLen = h.length
     const D = this.D
@@ -108,9 +112,11 @@ export class PolyphaseDecimator {
     let wi = this.delayWriteIdx
     let phase = this.subPhase
 
-    // Pre-allocate worst-case output
     const maxOut = Math.ceil((input.length + 1) / D)
-    const out = new Float32Array(maxOut)
+    if (this.outScratch.length < maxOut) {
+      this.outScratch = new Float32Array(maxOut)
+    }
+    const out = this.outScratch
     let outIdx = 0
 
     for (let i = 0; i < input.length; i++) {
@@ -145,7 +151,7 @@ export class PolyphaseDecimator {
 
 // ─── Biquad IIR helpers ───────────────────────────────────────────────────────
 
-export interface BiquadSection {
+interface BiquadSection {
   b0: number; b1: number; b2: number
   a1: number; a2: number  // a0 normalized to 1
 }
@@ -157,7 +163,7 @@ export interface BiquadSection {
  * @param cutoffHz  -3 dB cutoff frequency
  * @param sampleRateHz  Input sample rate
  */
-export function computeButterworth8thOrder(
+function computeButterworth8thOrder(
   cutoffHz: number,
   sampleRateHz: number
 ): BiquadSection[] {
@@ -196,13 +202,13 @@ export function computeButterworth8thOrder(
 }
 
 /** State for one biquad section (Direct Form II Transposed). */
-export interface BiquadState {
+interface BiquadState {
   w1: number
   w2: number
 }
 
 /** Apply one biquad section to a sample, updating state in-place. */
-export function biquadProcess(
+function biquadProcess(
   x: number,
   sec: BiquadSection,
   st: BiquadState
@@ -228,6 +234,8 @@ export class ButterworthDecimator {
   private dstRate: number
   private resamplePos: number
   private prevSample: number
+  private outScratch = EMPTY_FLOAT32
+  private filteredScratch = EMPTY_FLOAT32
 
   constructor(srcRateHz: number, dstRateHz = 16000, cutoffHz = 6500) {
     this.srcRate = srcRateHz
@@ -241,16 +249,21 @@ export class ButterworthDecimator {
 
   process(input: Float32Array): Float32Array {
     const len = input.length
-    if (len === 0) return new Float32Array(0)
+    if (len === 0) return EMPTY_FLOAT32
     const step = this.srcRate / this.dstRate
     const maxOut = Math.ceil(len / step) + 2
-    const out = new Float32Array(maxOut)
+    if (this.outScratch.length < maxOut) {
+      this.outScratch = new Float32Array(maxOut)
+    }
+    const out = this.outScratch
     let outIdx = 0
     let pos = this.resamplePos
 
-    // Filter then resample
-    // For efficiency, pre-filter the entire chunk, then pick output samples
-    const filtered = new Float32Array(len)
+    // Pre-filter into grow-on-demand scratch buffer, then resample
+    if (this.filteredScratch.length < len) {
+      this.filteredScratch = new Float32Array(len)
+    }
+    const filtered = this.filteredScratch
     for (let i = 0; i < len; i++) {
       let v = input[i]
       for (let s = 0; s < this.sections.length; s++) {
@@ -323,6 +336,7 @@ var FIR_CUTOFF_HZ = ${FIR_CUTOFF_HZ};
 var FIR_INPUT_RATE_HZ = ${FIR_INPUT_RATE_HZ};
 var FIR_DECIMATE_FACTOR = ${FIR_DECIMATE_FACTOR};
 var _sharedKaiserCoeffs = null;
+var _emptyFloat32 = new Float32Array(0);
 function getKaiserCoeffs() {
   if (!_sharedKaiserCoeffs) _sharedKaiserCoeffs = designKaiserFir(FIR_NUM_TAPS, FIR_CUTOFF_HZ, FIR_INPUT_RATE_HZ);
   return _sharedKaiserCoeffs;
@@ -333,13 +347,16 @@ function PolyphaseDecimator(decimateFactor, coeffs) {
   this.delay = new Float32Array(this.h.length - 1);
   this.delayWriteIdx = 0;
   this.subPhase = 0;
+  this._outScratch = _emptyFloat32;
 }
 PolyphaseDecimator.prototype.process = function(input) {
+  if (input.length === 0) return _emptyFloat32;
   var h = this.h, hLen = h.length, D = this.D;
   var delay = this.delay, delayLen = delay.length;
   var wi = this.delayWriteIdx, phase = this.subPhase;
   var maxOut = Math.ceil((input.length + 1) / D);
-  var out = new Float32Array(maxOut);
+  if (this._outScratch.length < maxOut) this._outScratch = new Float32Array(maxOut);
+  var out = this._outScratch;
   var outIdx = 0;
   for (var i = 0; i < input.length; i++) {
     phase++;
@@ -395,15 +412,19 @@ function ButterworthDecimator(srcRateHz, dstRateHz, cutoffHz) {
   this.sections = computeButterworth8thOrder(safeCutoff, srcRateHz);
   this.states = this.sections.map(function() { return { w1: 0, w2: 0 }; });
   this.resamplePos = 0; this.prevSample = 0;
+  this._outScratch = _emptyFloat32;
+  this._filteredScratch = _emptyFloat32;
 }
 ButterworthDecimator.prototype.process = function(input) {
   var len = input.length;
-  if (len === 0) return new Float32Array(0);
+  if (len === 0) return _emptyFloat32;
   var step = this.srcRate / this.dstRate;
   var maxOut = Math.ceil(len / step) + 2;
-  var out = new Float32Array(maxOut), outIdx = 0;
+  if (this._outScratch.length < maxOut) this._outScratch = new Float32Array(maxOut);
+  var out = this._outScratch, outIdx = 0;
   var pos = this.resamplePos;
-  var filtered = new Float32Array(len);
+  if (this._filteredScratch.length < len) this._filteredScratch = new Float32Array(len);
+  var filtered = this._filteredScratch;
   for (var i = 0; i < len; i++) {
     var v = input[i];
     for (var s = 0; s < this.sections.length; s++) v = biquadProcess(v, this.sections[s], this.states[s]);

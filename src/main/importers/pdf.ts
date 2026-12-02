@@ -32,10 +32,12 @@ export async function importPdf(filePath: string, win: BrowserWindow): Promise<s
     const page = await pdfDoc.getPage(i)
     const content = await page.getTextContent()
     let pageStr = ''
-    for (const item of content.items as Array<{ str: string; hasEOL?: boolean }>) {
-      pageStr += item.str
-      if (item.hasEOL) {
-        pageStr += '\n'
+    for (const item of content.items) {
+      if ('str' in item && typeof item.str === 'string') {
+        pageStr += item.str
+        if (item.hasEOL) {
+          pageStr += '\n'
+        }
       }
     }
     pageTexts.push(pageStr)

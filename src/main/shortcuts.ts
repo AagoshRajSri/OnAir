@@ -64,37 +64,37 @@ export async function registerShortcuts(): Promise<ShortcutId[]> {
     cycleSizePreset: () => {
       const win = getMainWindow()
       if (win && !win.isDestroyed()) {
-        void applyWindowSettings(win, { cycleSizePreset: true })
+        void applyWindowSettings(win, { cycleSizePreset: true }).catch(() => {})
       }
     },
     snapDefault: () => {
       const win = getMainWindow()
       if (win && !win.isDestroyed()) {
-        void applyWindowSettings(win, { snapTopCenter: true })
+        void applyWindowSettings(win, { snapTopCenter: true }).catch(() => {})
       }
     },
     resizeWider: () => {
       const win = getMainWindow()
       if (win && !win.isDestroyed()) {
-        void applyWindowSettings(win, { nudgeSize: { dw: 40, dh: 0 } })
+        void applyWindowSettings(win, { nudgeSize: { dw: 40, dh: 0 } }).catch(() => {})
       }
     },
     resizeNarrower: () => {
       const win = getMainWindow()
       if (win && !win.isDestroyed()) {
-        void applyWindowSettings(win, { nudgeSize: { dw: -40, dh: 0 } })
+        void applyWindowSettings(win, { nudgeSize: { dw: -40, dh: 0 } }).catch(() => {})
       }
     },
     resizeTaller: () => {
       const win = getMainWindow()
       if (win && !win.isDestroyed()) {
-        void applyWindowSettings(win, { nudgeSize: { dw: 0, dh: 30 } })
+        void applyWindowSettings(win, { nudgeSize: { dw: 0, dh: 30 } }).catch(() => {})
       }
     },
     resizeShorter: () => {
       const win = getMainWindow()
       if (win && !win.isDestroyed()) {
-        void applyWindowSettings(win, { nudgeSize: { dw: 0, dh: -30 } })
+        void applyWindowSettings(win, { nudgeSize: { dw: 0, dh: -30 } }).catch(() => {})
       }
     },
     importClipboard: () => {

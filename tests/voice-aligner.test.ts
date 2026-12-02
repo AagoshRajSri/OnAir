@@ -657,3 +657,30 @@ describe('CrosstalkGate', () => {
   })
 })
 
+describe('Hardening regressions (ReDoS, normalization & binary-search reanchor)', () => {
+  it('handles comma decimals, hyphenated percentages, and Unicode hyphens without backtracking', () => {
+    expect(expandNumber('1,000.5')).toBe('one thousand point five')
+    expect(normalizeToken('50%-75%')).toBe('fifty percent seventy five percent')
+    expect(normalizeToken('state\u2010of\u2011the\u2010art')).toBe('state of the art')
+
+    // Unclosed nested Markdown link must complete in well under 50 ms (no catastrophic ReDoS)
+    const adversarial = `[label](https://example.com/${'segment/'.repeat(60)}(nested`
+    const t0 = performance.now()
+    const toks = tokenizeTextWithSource(adversarial)
+    const plan = computeVoiceScriptUpdate('', adversarial + ' tail', true)
+    expect(performance.now() - t0).toBeLessThan(50)
+    expect(toks.tokens.length).toBeGreaterThan(0)
+    expect(plan.type).toBe('set')
+  })
+
+  it('binary-search reanchor locates the exact token offset cleanly', () => {
+    const aligner = new VoiceAligner({ acousticMode: 'earphones' })
+    const script = Array.from({ length: 200 }, (_, i) => `word${i}`).join(' ')
+    aligner.setScript(script)
+    aligner.reanchor(157)
+    expect(aligner.getAnchorWordIndex()).toBe(157)
+    aligner.processPartial('word157 word158')
+    expect(aligner.getAnchorWordIndex()).toBe(159)
+  })
+})
+

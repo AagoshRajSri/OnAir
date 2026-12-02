@@ -16,7 +16,7 @@ import {
   IconTopCenter
 } from './Icons'
 
-export type VoiceSyncUiState = 'idle' | 'listening' | 'gated' | 'paused'
+export type VoiceSyncUiState = 'idle' | 'listening' | 'gated'
 
 interface ToolbarProps {
   locked: boolean

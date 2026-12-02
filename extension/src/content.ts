@@ -2,7 +2,6 @@ import { chatgptAdapter } from './providers/chatgpt'
 import { claudeAdapter } from './providers/claude'
 import type { ExtractedReply, ProviderAdapter, ProviderId } from './providers/types'
 import { inspectAudioInputDevices } from './audio-guard'
-export { inspectAudioInputDevices } from './audio-guard'
 
 export const THROTTLE_MS = 50
 export const IDLE_FINALIZE_MS = 1500

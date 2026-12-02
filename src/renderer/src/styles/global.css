@@ -29,8 +29,6 @@
   /* OLED black stage */
   --ui-surface: #0d0d0d;
   /* 1-step lift for chrome elements */
-  --ui-surface-2: #141414;
-  /* 2-step lift for active/hover */
   --ui-border: rgba(255, 255, 255, 0.07);
   /* hairline separators */
   --ui-border-hover: rgba(255, 255, 255, 0.14);
@@ -47,7 +45,6 @@
   /* streaming / bridge indicator */
   --ui-radius-sm: 3px;
   --ui-radius: 5px;
-  --ui-radius-lg: 8px;
   --ui-font: "Segoe UI", system-ui, -apple-system, sans-serif;
   --ui-font-mono: "Cascadia Code", "Consolas", "SF Mono", monospace;
   --ui-chrome-h: 32px;
@@ -760,11 +757,6 @@ textarea {
   user-select: text;
 }
 
-/* ─── Sentence highlighting (unused in full-answer flow view) ────────────── */
-.sentence-span {
-  transition: background 80ms ease;
-}
-
 /* ─── Bottom navigation bar ───────────────────────────────────────────────── */
 .reader-nav-bar {
   position: relative;
@@ -1010,27 +1002,10 @@ textarea {
   }
 }
 
-.settings-panel h2 {
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
-  color: var(--ui-text-dim);
-  margin-bottom: 10px;
-}
-
 .settings-panel label {
   display: block;
   margin-bottom: 7px;
   color: var(--ui-text-muted);
-}
-
-.settings-panel .row {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 7px;
-  gap: 8px;
 }
 
 .settings-panel input[type="range"] {
@@ -1056,12 +1031,6 @@ textarea {
 .settings-panel input[type="number"]:focus {
   outline: none;
   border-color: rgba(255, 255, 255, 0.3);
-}
-
-.settings-panel .section {
-  border-bottom: 1px solid var(--ui-border);
-  padding-bottom: 12px;
-  margin-bottom: 12px;
 }
 
 /* ─── Edit textarea ───────────────────────────────────────────────────────── */
@@ -1121,12 +1090,13 @@ textarea {
 }
 
 /* ─── Bionic mode ─────────────────────────────────────────────────────────── */
-.bionic-bold {
-  font-weight: 700;
+.reader-content.bionic-mode {
+  color: color-mix(in srgb, var(--text-color, #ffffff) 72%, var(--bg-color, #000000));
 }
 
-.bionic-rest {
-  color: color-mix(in srgb, var(--text-color, #ffffff) 72%, var(--bg-color, #000000));
+.bionic-bold {
+  font-weight: 700;
+  color: var(--text-color, #ffffff);
 }
 
 /* ─── RSVP view ───────────────────────────────────────────────────────────── */
@@ -1321,27 +1291,6 @@ textarea {
   font-size: 10px;
   color: var(--ui-text-dim);
   white-space: nowrap;
-}
-
-/* ─── Bridge status dot ───────────────────────────────────────────────────── */
-.bridge-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  flex-shrink: 0;
-}
-
-.bridge-dot.connected {
-  background: #22c55e;
-}
-
-.bridge-dot.connecting {
-  background: var(--ui-accent);
-  animation: watch-pulse 1.2s ease-in-out infinite;
-}
-
-.bridge-dot.disconnected {
-  background: var(--ui-text-dim);
 }
 
 /* ─── Settings panel: tabbed nav ─────────────────────────────────────────── */
@@ -2448,12 +2397,6 @@ textarea {
 .ext-dock-btn.voice-gated {
   color: var(--ui-text-dim);
   opacity: 0.6;
-}
-
-.toolbar button.voice-paused,
-.ext-dock-btn.voice-paused {
-  color: var(--ui-accent);
-  background: var(--ui-accent-dim);
 }
 
 @keyframes voice-pulse {

@@ -113,6 +113,31 @@ describe('Session pruning logic', () => {
         })
       ).rejects.toThrow('Invalid session ID')
       expect(await storage.loadSession('../settings')).toBeNull()
+
+      // applySettingsPatch strips unknown keys and validates bounds/URL/enums
+      const patched = await storage.applySettingsPatch({
+        unknownEvilKey: 'boom',
+        ollamaUrl: 'https://evil.example.com:11434',
+        bridgeExtensionId: 'not-an-extension-id',
+        fontSize: 9999,
+        bounds: { x: 10.4, y: 20.6, width: 50, height: 9999 }
+      })
+      expect((patched as unknown as Record<string, unknown>).unknownEvilKey).toBeUndefined()
+      expect(patched.ollamaUrl).toBe('http://127.0.0.1:11434')
+      expect(patched.bridgeExtensionId).toBe('')
+      expect(patched.fontSize).toBe(200)
+      expect(patched.bounds).toEqual({ x: 10, y: 21, width: 180, height: 2160 })
+
+      // Tampered non-matching JSON filename is ignored by listSessions and pruneSessions
+      const sessionsDir = path.join(tmpDir, 'sessions')
+      await fs.mkdir(sessionsDir, { recursive: true })
+      await fs.writeFile(
+        path.join(sessionsDir, 'benign.json'),
+        JSON.stringify({ id: '../settings', updatedAt: 1, createdAt: 1, text: 'x', title: 'x', sentenceIndex: 0, source: 'typed' })
+      )
+      expect(await storage.listSessions()).toEqual([])
+      await storage.pruneSessions()
+      expect(await fs.readFile(path.join(tmpDir, 'settings.json'), 'utf-8')).toBeTruthy()
     } finally {
       vi.doUnmock('electron')
       await fs.rm(tmpDir, { recursive: true, force: true })

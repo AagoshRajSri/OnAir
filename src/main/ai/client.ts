@@ -19,9 +19,9 @@ const ADAPTERS: Record<AIProviderId, AIProviderAdapter> = {
 }
 
 export function getProviderAdapter(provider: AIProviderId): AIProviderAdapter {
-  const adapter = ADAPTERS[provider]
+  const adapter = Object.hasOwn(ADAPTERS, provider) ? ADAPTERS[provider] : undefined
   if (!adapter) {
-    throw new Error(`Unknown AI provider: ${provider}`)
+    throw new Error(`Unknown AI provider: ${String(provider)}`)
   }
   return adapter
 }
@@ -91,9 +91,8 @@ export function abortAiStream(streamId?: string): boolean {
   return abortedAny
 }
 
-export function getActiveAiStreamCount(): number {
-  return activeStreams.size
-}
+const MAX_LINE_BUFFER_CHARS = 1024 * 1024
+const READ_IDLE_TIMEOUT_MS = 45_000
 
 /**
  * Incremental parser for SSE (`data: ...`) and NDJSON streams across arbitrary TCP chunks and UTF-8 boundaries.
@@ -144,6 +143,9 @@ export function createStreamLineParser(
       lineBuffer = lineBuffer.slice(nlIdx + 1)
       processLine(line)
       nlIdx = lineBuffer.indexOf('\n')
+    }
+    if (lineBuffer.length > MAX_LINE_BUFFER_CHARS) {
+      throw new Error('AI response line exceeded maximum buffer size')
     }
   }
 
@@ -354,9 +356,29 @@ export async function runAiStream(
     })
 
     let streamFinished = false
+    const idleLimitMs = Math.max(READ_IDLE_TIMEOUT_MS, connectionTimeoutMs)
+    const readWithTimeout = (): Promise<ReadableStreamReadResult<Uint8Array>> =>
+      new Promise((resolve, reject) => {
+        const idleTimer = setTimeout(() => {
+          timedOut = true
+          controller.abort()
+          reject(new Error(`AI stream idle timeout (${Math.round(idleLimitMs / 1000)}s)`))
+        }, idleLimitMs)
+        reader.read().then(
+          (res) => {
+            clearTimeout(idleTimer)
+            resolve(res)
+          },
+          (err) => {
+            clearTimeout(idleTimer)
+            reject(err)
+          }
+        )
+      })
+
     try {
       while (!aborted && !streamDoneFlag) {
-        const { value, done } = await reader.read()
+        const { value, done } = await readWithTimeout()
         if (aborted) {
           break
         }
@@ -429,8 +451,12 @@ export async function listProviderModels(
       const base = validateOllamaUrl(ollamaUrl)
       const res = await fetchImpl(`${base}/api/tags`, { signal: controller.signal })
       if (!res.ok) throw new Error(formatHttpError(res.status, provider, 'tags', await res.text().catch(() => '')))
-      const json = (await res.json()) as { models?: Array<{ name?: string }> }
-      return (json.models ?? []).map((m) => m.name ?? '').filter(Boolean).sort()
+      const json = (await res.json()) as { models?: unknown }
+      const models = Array.isArray(json?.models) ? json.models : []
+      return models
+        .map((m) => (m && typeof m === 'object' && typeof (m as { name?: unknown }).name === 'string' ? (m as { name: string }).name : ''))
+        .filter(Boolean)
+        .sort()
     }
 
     const apiKey = await getApiKey(provider)
@@ -444,10 +470,11 @@ export async function listProviderModels(
         signal: controller.signal
       })
       if (!res.ok) throw new Error(formatHttpError(res.status, provider, 'models', await res.text().catch(() => '')))
-      const json = (await res.json()) as { data?: Array<{ id?: string; active?: boolean }> }
-      return (json.data ?? [])
-        .filter((m) => m.active !== false)
-        .map((m) => m.id ?? '')
+      const json = (await res.json()) as { data?: unknown }
+      const items = Array.isArray(json?.data) ? json.data : []
+      return items
+        .filter((m) => m && typeof m === 'object' && (m as { active?: unknown }).active !== false)
+        .map((m) => (typeof (m as { id?: unknown }).id === 'string' ? (m as { id: string }).id : ''))
         .filter((id) => id && !/whisper|guard|tts|playai|orpheus|safeguard/i.test(id))
         .sort()
     }
@@ -458,9 +485,10 @@ export async function listProviderModels(
         signal: controller.signal
       })
       if (!res.ok) throw new Error(formatHttpError(res.status, provider, 'models', await res.text().catch(() => '')))
-      const json = (await res.json()) as { data?: Array<{ id?: string }> }
-      return (json.data ?? [])
-        .map((m) => m.id ?? '')
+      const json = (await res.json()) as { data?: unknown }
+      const items = Array.isArray(json?.data) ? json.data : []
+      return items
+        .map((m) => (m && typeof m === 'object' && typeof (m as { id?: unknown }).id === 'string' ? (m as { id: string }).id : ''))
         .filter((id) => /^(gpt-|o[1-9]|chatgpt-)/i.test(id) && !/audio|realtime|transcribe|tts|image/i.test(id))
         .sort()
     }
@@ -474,8 +502,12 @@ export async function listProviderModels(
         signal: controller.signal
       })
       if (!res.ok) throw new Error(formatHttpError(res.status, provider, 'models', await res.text().catch(() => '')))
-      const json = (await res.json()) as { data?: Array<{ id?: string }> }
-      return (json.data ?? []).map((m) => m.id ?? '').filter(Boolean).sort()
+      const json = (await res.json()) as { data?: unknown }
+      const items = Array.isArray(json?.data) ? json.data : []
+      return items
+        .map((m) => (m && typeof m === 'object' && typeof (m as { id?: unknown }).id === 'string' ? (m as { id: string }).id : ''))
+        .filter(Boolean)
+        .sort()
     }
 
     if (provider === 'gemini') {
@@ -484,17 +516,20 @@ export async function listProviderModels(
         signal: controller.signal
       })
       if (!res.ok) throw new Error(formatHttpError(res.status, provider, 'models', await res.text().catch(() => '')))
-      const json = (await res.json()) as {
-        models?: Array<{ name?: string; supportedGenerationMethods?: string[] }>
-      }
-      return (json.models ?? [])
-        .filter((m) => !m.supportedGenerationMethods || m.supportedGenerationMethods.includes('generateContent'))
-        .map((m) => (m.name ?? '').replace(/^models\//, ''))
+      const json = (await res.json()) as { models?: unknown }
+      const models = Array.isArray(json?.models) ? json.models : []
+      return models
+        .filter((m): m is { name?: unknown; supportedGenerationMethods?: unknown } => {
+          if (!m || typeof m !== 'object') return false
+          const methods = (m as { supportedGenerationMethods?: unknown }).supportedGenerationMethods
+          return !Array.isArray(methods) || methods.includes('generateContent')
+        })
+        .map((m) => (typeof m.name === 'string' ? m.name.replace(/^models\//, '') : ''))
         .filter(Boolean)
         .sort()
     }
 
-    return []
+    throw new Error(`Unknown AI provider: ${String(provider)}`)
   } finally {
     clearTimeout(timer)
   }

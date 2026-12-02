@@ -40,7 +40,14 @@ function createOpenAICompatAdapter(
         return { delta: '', done: true }
       }
 
-      const parsed = JSON.parse(trimmed) as {
+      let raw: unknown
+      try {
+        raw = JSON.parse(trimmed)
+      } catch {
+        return null
+      }
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+      const parsed = raw as {
         error?: { message?: string }
         choices?: Array<{ delta?: { content?: string | null }; finish_reason?: string | null }>
       }

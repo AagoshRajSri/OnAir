@@ -1,13 +1,14 @@
 import { randomBytes, timingSafeEqual } from 'crypto'
 import type { IncomingMessage } from 'http'
-import { WebSocketServer, WebSocket, type RawData } from 'ws'
+import { WebSocketServer, WebSocket } from 'ws'
 import type { BridgeProvider, BridgeStatus, ContentIncomingPayload } from '../shared/types'
-import { BridgeContentIngestor, isPlainObject, isValidBridgeProvider } from './bridge-ingest'
+import { BridgeContentIngestor, isPlainObject, isValidBridgeProvider, rawDataToString } from './bridge-ingest'
 
 export const BRIDGE_HOST = '127.0.0.1' as const
 export const BRIDGE_CLOSE_POLICY_VIOLATION = 1008
 const HANDSHAKE_TIMEOUT_MS = 5000
 const MAX_PAYLOAD_BYTES = 10 * 1024 * 1024
+const MAX_BRIDGE_CONNECTIONS = 16
 
 export interface BridgeConfig {
   port: number
@@ -40,15 +41,9 @@ export function constantTimeTokenEqual(actual: unknown, expected: string): boole
   return timingSafeEqual(a, b)
 }
 
-function rawDataToString(data: RawData): string {
-  if (typeof data === 'string') return data
-  if (Array.isArray(data)) return Buffer.concat(data).toString('utf8')
-  if (data instanceof ArrayBuffer) return Buffer.from(data).toString('utf8')
-  return data.toString('utf8')
-}
-
 export class BridgeServer {
   private wss: WebSocketServer | null = null
+  private pendingServer: WebSocketServer | null = null
   private config: BridgeConfig
   private hooks: BridgeHooks
   private authenticatedSockets = new Set<WebSocket>()
@@ -99,12 +94,23 @@ export class BridgeServer {
         port: requestedPort,
         maxPayload: MAX_PAYLOAD_BYTES
       })
+      this.pendingServer = server
 
       let settled = false
 
       const onListening = (): void => {
         if (settled) return
         settled = true
+        if (this.pendingServer !== server) {
+          try {
+            server.close()
+          } catch {
+            /* ignore */
+          }
+          resolve(this.getStatus())
+          return
+        }
+        this.pendingServer = null
         const addr = server.address()
         const boundPort = typeof addr === 'object' && addr !== null ? addr.port : requestedPort
         this.wss = server
@@ -126,6 +132,9 @@ export class BridgeServer {
 
         if (!settled) {
           settled = true
+          if (this.pendingServer === server) {
+            this.pendingServer = null
+          }
           try {
             server.close()
           } catch {
@@ -162,8 +171,9 @@ export class BridgeServer {
   }
 
   async stop(): Promise<void> {
-    const server = this.wss
+    const server = this.wss ?? this.pendingServer
     this.wss = null
+    this.pendingServer = null
 
     const closingSockets = Array.from(this.allSockets)
     for (const ws of closingSockets) {
@@ -276,6 +286,15 @@ export class BridgeServer {
     if (!isOriginAllowed(req.headers.origin, this.config.extensionId)) {
       if (ws.readyState === WebSocket.OPEN) {
         ws.close(BRIDGE_CLOSE_POLICY_VIOLATION, 'Invalid origin')
+      } else if (ws.readyState === WebSocket.CONNECTING) {
+        ws.terminate()
+      }
+      return
+    }
+
+    if (this.allSockets.size >= MAX_BRIDGE_CONNECTIONS) {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.close(BRIDGE_CLOSE_POLICY_VIOLATION, 'Too many bridge connections')
       } else if (ws.readyState === WebSocket.CONNECTING) {
         ws.terminate()
       }

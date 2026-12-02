@@ -69,8 +69,6 @@ export function applySettingsToDOM(settings: Settings): void {
 
   const surface = settings.uiSurfaceColor ?? '#0d0d0d'
   root.style.setProperty('--ui-surface', surface)
-  // surface-2 is a slightly lighter lift
-  root.style.setProperty('--ui-surface-2', lighten(surface, 0.04))
 
   // Chrome borders
   root.style.setProperty('--ui-border', settings.showChromeBorder ? 'rgba(255,255,255,0.07)' : 'transparent')
@@ -89,15 +87,6 @@ export function applySettingsToDOM(settings: Settings): void {
 
   document.body.style.backgroundColor = 'transparent'
   document.body.style.color = colors.text
-}
-
-/** Lighten a hex color by adding a small amount to each channel */
-function lighten(hex: string, amount: number): string {
-  const c = hex.replace('#', '').padEnd(6, '0')
-  const r = Math.min(255, parseInt(c.slice(0, 2), 16) + Math.round(amount * 255))
-  const g = Math.min(255, parseInt(c.slice(2, 4), 16) + Math.round(amount * 255))
-  const b = Math.min(255, parseInt(c.slice(4, 6), 16) + Math.round(amount * 255))
-  return `#${r.toString(16).padStart(2, '0')}${g.toString(16).padStart(2, '0')}${b.toString(16).padStart(2, '0')}`
 }
 
 /** Relative luminance per WCAG 2.1 */

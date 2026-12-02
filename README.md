@@ -199,15 +199,15 @@ Measured directly on the packaged build (`dist/win-unpacked/OnAir.exe`, Electron
 
 | Metric | Workload | Measured Trials | Median | P95 | Min / Max | Spec Target |
 |---|---|---:|---:|---:|---:|---|
-| `show-window` | Hide $\rightarrow$ Show (`win.show()`) | 31 | **4.813 ms** | **6.939 ms** | 2.504 / 7.040 ms | Median `< 300 ms` |
-| `clipboard-transfer` | ~1,000 chars | 30 | **27.737 ms** | **31.162 ms** | 5.037 / 34.943 ms | Median `< 200 ms` |
-| `clipboard-transfer` | ~50,000 chars | 30 | **17.986 ms** | **28.844 ms** | 12.363 / 34.646 ms | Median `< 200 ms` |
-| `content-display` | ~1,000 chars | 30 | **26.650 ms** | **30.200 ms** | 4.100 / 34.000 ms | Median `< 100 ms` |
-| `content-display` | ~50,000 chars | 30 | **16.550 ms** | **26.200 ms** | 11.300 / 27.200 ms | Median `< 100 ms` |
-| `theme-switch` | Theme swatch (~50k chars) | 30 | **23.050 ms** | **26.900 ms** | 17.500 / 27.300 ms | Median `< 100 ms` |
-| `session-switch` | ~100,000 chars | 30 | **27.900 ms** | **35.100 ms** | 20.600 / 35.100 ms | Median `< 300 ms` |
-| `Smoothness` | 10 s auto-scroll @ speed `200` | 10 s run | **60.056 FPS** avg | **0.0%** > 33 ms | — | $\ge$ 55 FPS, $\le$ 1% > 33 ms |
-| `Idle memory` | 60 s idle, 4 processes (no flags) | 4 procs | **108.79 MB** *(Task Mgr)* | — | 198.02 MB private commit / 391.42 MB total WS | Proposed `< 250 MB` |
+| `show-window` | Hide $\rightarrow$ Show (`win.show()`) | 31 | **3.470 ms** | **5.458 ms** | 1.522 / 5.568 ms | Median `< 300 ms` |
+| `clipboard-transfer` | ~1,000 chars | 30 | **9.548 ms** | **33.854 ms** | 2.328 / 34.517 ms | Median `< 200 ms` |
+| `clipboard-transfer` | ~50,000 chars | 30 | **28.131 ms** | **33.594 ms** | 7.121 / 35.564 ms | Median `< 200 ms` |
+| `content-display` | ~1,000 chars | 30 | **8.600 ms** | **33.000 ms** | 1.400 / 33.400 ms | Median `< 100 ms` |
+| `content-display` | ~50,000 chars | 30 | **25.700 ms** | **32.000 ms** | 6.200 / 32.600 ms | Median `< 100 ms` |
+| `theme-switch` | Theme swatch (~50k chars) | 30 | **30.300 ms** | **31.400 ms** | 16.900 / 32.500 ms | Median `< 100 ms` |
+| `session-switch` | ~100,000 chars | 30 | **24.900 ms** | **30.200 ms** | 18.700 / 35.300 ms | Median `< 300 ms` |
+| `Smoothness` | 10 s auto-scroll @ speed `200` | 10 s run | **60.057 FPS** avg | **0.0%** > 33 ms | — | $\ge$ 55 FPS, $\le$ 1% > 33 ms |
+| `Idle memory` | 60 s idle, 4 processes (no flags) | 4 procs | **111.08 MB** *(Task Mgr)* | — | 199.74 MB private commit / 365.20 MB total WS | Proposed `< 250 MB` |
 
 *(Task Manager's `Memory` metric sums `WorkingSetPrivate` across all 4 `OnAir.exe` processes without double-counting shared Chromium binaries. Note on measurement path: synthetic `WM_HOTKEY` global keystrokes are isolated in non-interactive Windows shells, so `scripts/verify-phase1-s9.mjs` invokes `window.api.windowApply({ hidden })` and `window.api.clipboardImport()` over CDP after real Windows clipboard updates; this bypasses OS `WM_HOTKEY` queue dispatch before `metrics.start()` and converges on the identical `win.show()` -> `win.on('show')` and `importFromClipboard()` -> double-`rAF` pipelines.)*
 
@@ -259,7 +259,7 @@ Measured directly on the packaged Electron build (`dist/win-unpacked/OnAir.exe`)
 
 ## Test Coverage Summary
 
-OnAir maintains **249 automated tests across 30 test suites** (100% passing):
+OnAir maintains **255 automated tests across 30 test suites** (100% passing):
 
 1. **`tests/normalize.test.ts`** (10 tests): CRLF/CR normalization, NUL stripping, trailing whitespace trimming, newline collapsing, edit mode constraints.
 2. **`tests/storage.test.ts`** (9 tests): Session history pruning, 7-day retention limit, 20-session cap, sort order integrity, overlapping `flushSettings()` resolution, session ID traversal guards, and Voice-Sync settings clamping.
@@ -279,7 +279,7 @@ OnAir maintains **249 automated tests across 30 test suites** (100% passing):
 16. **`tests/ui-compact.test.ts`** (8 tests): Unified `16×16` SVG `Icons` rendering without Unicode/emoji fallbacks across `Toolbar`, `Reader`, `RsvpView`, and `PromptBar`; `Scroll` label auto-hiding under `380px`; left-only scrollable toolbars with hidden scrollbars, fade-edge scroll cues, and enlarged small-window dock icons; left-edge `.ghost-edge-glow`; `Profiler` verification of `0` React re-renders during 30 Hz imperative coasting; empty-to-script Voice-Sync rebinding; and bottom-right `Scroll` handoff.
 17. **`tests/relay-crypto.test.ts`** (5 tests): `OA1.<roomId>.<secret>` pairing code encoding/decoding, HKDF-SHA256 + AES-256-GCM round-trip, AAD tamper rejection, and wrong-key rejection.
 18. **`relay/tests/relay.test.ts`** (3 tests): Cloudflare Durable Object `RelayRoom` capacity caps, role isolation (`sender ↔ receiver`), and `256 KiB` frame size enforcement.
-19. **`tests/relay-client.test.ts`** (5 tests): Main-process E2EE relay client decryption, content forwarding, monotonic replay rejection, encrypted welcome/config reply, and safe `CONNECTING` socket termination from timeout callbacks without uncaught exceptions.
+19. **`tests/relay-client.test.ts`** (6 tests): Main-process E2EE relay client decryption, content forwarding, monotonic replay rejection, encrypted welcome/config reply, `MAX_RELAY_PAYLOAD_BYTES` guard, and safe `CONNECTING`/mismatch handling without unhandled rejections.
 20. **`tests/updater.test.ts`** (4 tests): Dev-mode `!app.isPackaged` no-op guard, `checking → available → downloading → downloaded` state transitions, error handling, and `quitAndInstall(false, true)` handoff.
 21. **`tests/dsp-filters.test.ts`** (4 tests): 48 → 16 kHz Kaiser FIR passband/stopband attenuation, 44.1 → 16 kHz Butterworth chunked continuity, and identical `getDspFiltersSource()` execution.
 22. **`tests/audio-loopback.test.ts`** (7 tests): Lazy WASAPI `setDisplayMediaRequestHandler` arming/disarming, empty source fallback, and teardown safety across exit paths.
@@ -287,7 +287,7 @@ OnAir maintains **249 automated tests across 30 test suites** (100% passing):
 24. **`tests/asr-assets.test.ts`** (6 tests): Independent Standard & High-Accuracy tier manifests sharing Silero VAD v5, atomic `.tmp` streaming + SHA-256 verification + rename, cancellation, and structured cache error reporting.
 25. **`tests/vad-gate.test.ts`** (5 tests): `RingBuffer` capacity/drain semantics and `VadHangover` (`10`-frame pre-speech ring, `6`-frame hangover expiry, speech resumption).
 26. **`tests/hotwords.test.ts`** (4 tests): Script proper-noun/camelCase/acronym hotword extraction and BPE `tokens.txt` encoding validation.
-27. **`tests/voice-aligner.test.ts`** (43 tests): Monotonic window alignment, `2–5` char acronym guards, ALL-CAPS ASR support, stream-end / chunk-1 holdback, final-word dimming, lookbehind removal, `>= 2`-hit jump gating, tail-revision / graduation dedup, `5`-miss wide-window self-recovery, streak protection, `modified_beam_search` prefix shrink/rewind, Markdown/link/image/year/unit/contraction DOM parity, WPS coasting, and `CrosstalkGate` asymmetric EMA + hysteresis.
-28. **`tests/voice-sync-session.test.ts`** (12 tests): Lazy worker boot, audio gating, hotword injection, monotonic `epoch` reply filtering, brief vs sustained `CrosstalkGate` dip decoupling, tier switching, `AsrBenchmarkController` pass/fail thresholds, and `VoiceCaptureController` WebRTC DSP defaults.
-29. **`tests/autoscroll-pd.test.ts`** (13 tests): Voice PD convergence, `<= 1.5 px` deadzone, `400 px/s` clamping, kick-free zero-overshoot step response, manual scroll cooldown & re-anchoring, `startVoice` container rebinding, and sub-pixel accumulator precision.
+27. **`tests/voice-aligner.test.ts`** (45 tests): Monotonic window alignment, `2–5` char acronym guards, ALL-CAPS ASR support, stream-end / chunk-1 holdback, final-word dimming, lookbehind removal, `>= 2`-hit jump gating, tail-revision / graduation dedup, `5`-miss wide-window self-recovery, streak protection, `modified_beam_search` prefix shrink/rewind, Markdown/link/image/year/unit/contraction DOM parity, ReDoS-safe parsing + binary-search `reanchor`, WPS coasting, and `CrosstalkGate` asymmetric EMA + hysteresis.
+28. **`tests/voice-sync-session.test.ts`** (14 tests): Lazy worker boot, audio gating, hotword injection, monotonic `epoch` reply filtering, brief vs sustained `CrosstalkGate` dip decoupling, tier switching, `AsrBenchmarkController` pass/fail thresholds, immediate boot/benchmark cancellation, and `VoiceCaptureController` WebRTC DSP defaults.
+29. **`tests/autoscroll-pd.test.ts`** (14 tests): Voice PD convergence, `<= 1.5 px` deadzone, `400 px/s` clamping, kick-free zero-overshoot step response, manual scroll cooldown & throttled re-anchoring, `startVoice` container rebinding, duplicate-RAF guard, and sub-pixel accumulator precision.
 30. **`tests/word-y-mapper.test.ts`** (10 tests): Character offset scanning, `Range.getBoundingClientRect()` focus alignment, binary-search re-anchoring, UTF-16 surrogate pairs, `mirrorY` flip transform, Bionic split-node spanning, progressive read-trail + completed dimming, and Markdown link/image offset parity.

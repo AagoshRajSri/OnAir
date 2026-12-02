@@ -115,15 +115,7 @@ class MockCapture implements CaptureControllerLike {
     this.stopped = true
   }
 
-  updateConfig(): void {
-    /* no-op */
-  }
-
   isActive(): boolean {
-    return this.active
-  }
-
-  isLoopbackActive(): boolean {
     return this.active
   }
 }
@@ -580,5 +572,47 @@ describe('VoiceSyncSession model tier switching & AsrBenchmarkController', () =>
     })
     expect(warnRes.passed).toBe(false)
     expect(workers[1].terminated).toBe(true)
+  })
+
+  it('aborts in-flight worker boot immediately on stop() without waiting for 8s timeout', async () => {
+    const hangingWorker = new MockWorker()
+    hangingWorker.skipReady = true
+
+    const session = new VoiceSyncSession()
+    const t0 = performance.now()
+    const startPromise = session.start({
+      scriptText: 'alpha beta gamma',
+      bootTimeoutMs: 8000,
+      loadAssets: async () => ({ ok: true, assets: makeAssets() }),
+      createWorker: () => hangingWorker,
+      createCapture: () => new MockCapture()
+    })
+
+    // Yield until start() has created worker & entered bootAsrWorker
+    await new Promise((r) => setTimeout(r, 15))
+    await session.stop()
+    await expect(startPromise).rejects.toThrow('ASR worker boot cancelled')
+    expect(performance.now() - t0).toBeLessThan(500)
+    expect(hangingWorker.terminated).toBe(true)
+  })
+
+  it('rejects AsrBenchmarkController.run() immediately when cancel() is called', async () => {
+    const hangingWorker = new MockWorker()
+    hangingWorker.skipReady = true
+
+    const ctrl = new AsrBenchmarkController()
+    const t0 = performance.now()
+    const runPromise = ctrl.run({
+      tier: 'high-accuracy',
+      timeoutMs: 20000,
+      loadAssets: async () => ({ ok: true, assets: makeAssets() }),
+      createWorker: () => hangingWorker
+    })
+
+    await new Promise((r) => setTimeout(r, 15))
+    ctrl.cancel()
+    await expect(runPromise).rejects.toThrow('Speed test cancelled')
+    expect(performance.now() - t0).toBeLessThan(500)
+    expect(hangingWorker.terminated).toBe(true)
   })
 })

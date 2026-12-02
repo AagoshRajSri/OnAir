@@ -22,20 +22,20 @@ import type { VadAssetsPayload } from '../../../shared/types'
 
 type WorkerGlobal = typeof globalThis & {
   Module?: Record<string, unknown>
-  FS?: { writeFile(path: string, data: Uint8Array): void }
+  FS?: {
+    writeFile(path: string, data: Uint8Array): void
+    unlink?(path: string): void
+  }
   createVad?: (module: Record<string, unknown>, config: Record<string, unknown>) => SherpaVad
   importScripts?: (...urls: string[]) => void
-  postMessage: (message: unknown) => void
+  postMessage: (message: unknown, transfer?: Transferable[]) => void
 }
 
 interface SherpaVad {
   acceptWaveform(samples: Float32Array): void
   isDetected(): boolean
   isEmpty(): boolean
-  front(): { samples: Float32Array; start: number }
   pop(): void
-  flush(): void
-  reset(): void
   free(): void
 }
 
@@ -46,17 +46,22 @@ export type VadWorkerInMessage =
 
 export type VadWorkerOutMessage =
   | { type: 'ready' }
-  | { type: 'speech' }
-  | { type: 'silence' }
+  | { type: 'speech'; samples?: Float32Array }
+  | { type: 'silence'; samples?: Float32Array }
   | { type: 'error'; error: string }
   | { type: 'disposed' }
 
 const workerGlobal = globalThis as WorkerGlobal
 
 let vad: SherpaVad | null = null
+let cachedModule: Record<string, unknown> | null = null
 
-function postOut(msg: VadWorkerOutMessage): void {
-  workerGlobal.postMessage(msg)
+function postOut(msg: VadWorkerOutMessage, transfer?: Transferable[]): void {
+  if (transfer && transfer.length > 0) {
+    workerGlobal.postMessage(msg, transfer)
+  } else {
+    workerGlobal.postMessage(msg)
+  }
 }
 
 function handleInit(assets: VadAssetsPayload): void {
@@ -96,6 +101,7 @@ function handleInit(assets: VadAssetsPayload): void {
           throw new Error('createVad missing from VAD WASM glue — vadWrapperJs may not have loaded')
         }
 
+        cachedModule = moduleObj
         vad = createFn(moduleObj, {
           sileroVad: {
             model: '/silero_vad_v5.onnx',
@@ -116,6 +122,10 @@ function handleInit(assets: VadAssetsPayload): void {
       } catch (err) {
         vadModel = null
         vadWasmBinary = null
+        cachedModule = null
+        delete moduleObj.wasmBinary
+        delete moduleObj.onRuntimeInitialized
+        workerGlobal.Module = undefined
         postOut({
           type: 'error',
           error: err instanceof Error ? err.message : 'Failed to initialize VAD'
@@ -142,6 +152,12 @@ function handleInit(assets: VadAssetsPayload): void {
   try {
     workerGlobal.importScripts?.(blobUrl)
   } catch (err) {
+    vadModel = null
+    vadWasmBinary = null
+    cachedModule = null
+    delete moduleObj.wasmBinary
+    delete moduleObj.onRuntimeInitialized
+    workerGlobal.Module = undefined
     postOut({
       type: 'error',
       error: err instanceof Error ? err.message : 'Failed to load VAD WASM glue script'
@@ -154,12 +170,14 @@ function handleInit(assets: VadAssetsPayload): void {
 function handleAudio(samples: Float32Array): void {
   if (!vad || samples.length === 0) return
   vad.acceptWaveform(samples)
-  // isDetected() returns true while speech is ongoing (real-time gate)
-  postOut(vad.isDetected() ? { type: 'speech' } : { type: 'silence' })
+  // isDetected() returns true while speech is ongoing (real-time gate);
+  // return the transferred buffer back to the main thread for zero-copy reuse.
+  const isSpeech = vad.isDetected()
   // Drain completed segment vectors so WASM heap does not grow unboundedly (~3.8 MB/min of speech)
   while (!vad.isEmpty()) {
     vad.pop()
   }
+  postOut({ type: isSpeech ? 'speech' : 'silence', samples }, [samples.buffer])
 }
 
 workerGlobal.addEventListener('error', (ev: ErrorEvent) => {
@@ -184,13 +202,21 @@ workerGlobal.addEventListener('message', (ev: MessageEvent<VadWorkerInMessage>) 
     case 'audio':
       handleAudio(msg.samples)
       break
-    case 'dispose':
+    case 'dispose': {
       if (vad) {
         try { vad.free() } catch { /* ignore */ }
         vad = null
       }
+      const fsApi = (cachedModule as { FS?: { unlink?(p: string): void } } | null)?.FS ?? workerGlobal.FS
+      if (fsApi?.unlink) {
+        try { fsApi.unlink('/silero_vad_v5.onnx') } catch { /* ignore */ }
+      }
+      cachedModule = null
+      workerGlobal.Module = undefined
+      workerGlobal.createVad = undefined
       postOut({ type: 'disposed' })
       break
+    }
   }
 })
 

@@ -61,6 +61,8 @@ export class VoiceCaptureController {
   private gate = new CrosstalkGate()
   private nlmsSuppressor: LoopbackBleedSuppressor | null = null
   private latestLoopbackFrame: Float32Array | null = null
+  private stopInFlight: Promise<void> | null = null
+  private trackEndedCleanups: Array<() => void> = []
   private options: VoiceCaptureOptions = {}
 
   async start(options: VoiceCaptureOptions = {}): Promise<{ loopbackActive: boolean }> {
@@ -148,7 +150,7 @@ export class VoiceCaptureController {
           this.latestLoopbackFrame &&
           this.loopbackCtx?.sampleRate === 16000
         ) {
-          pcm = this.nlmsSuppressor.process(pcm, this.latestLoopbackFrame)
+          pcm = this.nlmsSuppressor.process(pcm, this.latestLoopbackFrame, true)
           micRms = computeRms(pcm)
         }
 
@@ -187,9 +189,6 @@ export class VoiceCaptureController {
         armed = await window.api.voiceLoopbackArm(true)
       }
       if (myEpoch !== this.epoch) {
-        if (armed && window.api?.voiceLoopbackArm) {
-          await window.api.voiceLoopbackArm(false).catch(() => {})
-        }
         return
       }
       if (!armed) {
@@ -212,13 +211,24 @@ export class VoiceCaptureController {
         return
       }
 
-      if (stream.getAudioTracks().length === 0) {
+      const audioTracks = stream.getAudioTracks()
+      if (audioTracks.length === 0) {
         for (const track of stream.getTracks()) track.stop()
         this.degradeLoopback('No loopback audio track returned')
         return
       }
 
       this.loopbackStream = stream
+      for (const track of audioTracks) {
+        const onEnded = (): void => {
+          if (myEpoch === this.epoch && this.loopbackActive) {
+            this.degradeLoopback('System loopback audio ended')
+          }
+        }
+        track.addEventListener('ended', onEnded)
+        this.trackEndedCleanups.push(() => track.removeEventListener('ended', onEnded))
+      }
+
       let loopbackCtx: AudioContext
       try {
         loopbackCtx = new AudioContext({ sampleRate: 16000 })
@@ -234,7 +244,7 @@ export class VoiceCaptureController {
       const source = loopbackCtx.createMediaStreamSource(stream)
       const analyser = loopbackCtx.createAnalyser()
       // 512 @ 16 kHz = exact 32 ms window; use 2048 at 44.1/48 kHz fallback so 32 ms intervals stay covered
-      analyser.fftSize = (loopbackCtx.sampleRate ?? 48000) <= 16000 ? LOOPBACK_FFT_SIZE : 2048
+      analyser.fftSize = loopbackCtx.sampleRate <= 16000 ? LOOPBACK_FFT_SIZE : 2048
       source.connect(analyser)
 
       const timeBuf = new Float32Array(analyser.fftSize)
@@ -252,27 +262,36 @@ export class VoiceCaptureController {
 
       this.loopbackActive = true
     } catch (err) {
-      if (armed && typeof window !== 'undefined' && window.api?.voiceLoopbackArm) {
-        await window.api.voiceLoopbackArm(false).catch(() => {})
-      }
       if (myEpoch === this.epoch) {
         const message = err instanceof Error ? err.message : 'Loopback acquisition failed'
         this.degradeLoopback(message)
+      }
+    } finally {
+      // Disarm immediately after the single getDisplayMedia handshake completes or aborts
+      if (armed && typeof window !== 'undefined' && window.api?.voiceLoopbackArm) {
+        await window.api.voiceLoopbackArm(false).catch(() => {})
       }
     }
   }
 
   private degradeLoopback(reason: string): void {
     this.loopbackActive = false
+    if (this.loopbackPollTimer !== null) {
+      clearInterval(this.loopbackPollTimer)
+      this.loopbackPollTimer = null
+    }
     this.gate.setAcousticMode('earphones')
     this.options.onLoopbackDegraded?.(reason)
   }
 
-  updateConfig(patch: { acousticMode?: VoiceAcousticMode }): void {
-    if (patch.acousticMode) {
-      this.gate.setAcousticMode(
-        this.loopbackActive ? patch.acousticMode : 'earphones'
-      )
+  recycleFrameBuffer(pcm16k: Float32Array): void {
+    if (!this.active || !this.micWorkletNode || pcm16k.length !== 512 || pcm16k.buffer.byteLength === 0) {
+      return
+    }
+    try {
+      this.micWorkletNode.port.postMessage({ type: 'recycle', pcm16k }, [pcm16k.buffer])
+    } catch {
+      /* ignore if already neutered or port closed */
     }
   }
 
@@ -280,14 +299,28 @@ export class VoiceCaptureController {
     return this.active
   }
 
-  isLoopbackActive(): boolean {
-    return this.loopbackActive
+  async stop(): Promise<void> {
+    if (this.stopInFlight) {
+      await this.stopInFlight
+      return
+    }
+    this.stopInFlight = this.performStop()
+    try {
+      await this.stopInFlight
+    } finally {
+      this.stopInFlight = null
+    }
   }
 
-  async stop(): Promise<void> {
+  private async performStop(): Promise<void> {
     this.epoch++
     this.active = false
     this.loopbackActive = false
+
+    for (const cleanup of this.trackEndedCleanups) {
+      cleanup()
+    }
+    this.trackEndedCleanups = []
 
     if (this.loopbackPollTimer !== null) {
       clearInterval(this.loopbackPollTimer)

@@ -1,6 +1,16 @@
+import type { RawData } from 'ws'
 import type { BridgeProvider, ContentIncomingPayload } from '../shared/types'
 
 const MAX_TRACKED_IDS = 500
+const MAX_BRIDGE_TEXT_CHARS = 500_000
+const MAX_BRIDGE_ID_CHARS = 256
+
+export function rawDataToString(data: RawData): string {
+  if (typeof data === 'string') return data
+  if (Array.isArray(data)) return Buffer.concat(data).toString('utf8')
+  if (data instanceof ArrayBuffer) return Buffer.from(data).toString('utf8')
+  return data.toString('utf8')
+}
 
 export function isValidBridgeProvider(value: unknown): value is BridgeProvider {
   return value === 'chatgpt' || value === 'claude' || value === 'selection'
@@ -30,7 +40,9 @@ export class BridgeContentIngestor {
   ingest(msg: Record<string, unknown>, defaultProvider: BridgeProvider): boolean {
     const { id, seq, text, final, sentAt, provider: msgProvider } = msg
 
-    if (typeof id !== 'string' || id.trim().length === 0) return false
+    if (typeof id !== 'string') return false
+    const cleanId = id.trim()
+    if (cleanId.length === 0 || cleanId.length > MAX_BRIDGE_ID_CHARS) return false
     if (typeof seq !== 'number' || !Number.isInteger(seq) || seq < 0) return false
     if (typeof text !== 'string') return false
     if (typeof final !== 'boolean') return false
@@ -40,11 +52,11 @@ export class BridgeContentIngestor {
 
     const resolvedProvider = isValidBridgeProvider(msgProvider) ? msgProvider : defaultProvider
 
-    const prevSeq = this.lastSeqById.get(id) ?? -1
+    const prevSeq = this.lastSeqById.get(cleanId) ?? -1
     if (seq <= prevSeq) return false
 
-    this.lastSeqById.delete(id)
-    this.lastSeqById.set(id, seq)
+    this.lastSeqById.delete(cleanId)
+    this.lastSeqById.set(cleanId, seq)
     if (this.lastSeqById.size > MAX_TRACKED_IDS) {
       const oldestKey = this.lastSeqById.keys().next().value
       if (oldestKey !== undefined) {
@@ -52,11 +64,12 @@ export class BridgeContentIngestor {
       }
     }
 
-    const cleanText = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replaceAll('\0', '')
+    const boundedText = text.length > MAX_BRIDGE_TEXT_CHARS ? text.slice(0, MAX_BRIDGE_TEXT_CHARS) : text
+    const cleanText = boundedText.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replaceAll('\0', '')
     this.hooks.onContent({
       text: cleanText,
       source: 'bridge',
-      bridgeId: id,
+      bridgeId: cleanId,
       provider: resolvedProvider,
       final,
       sentAt: performance.timeOrigin + performance.now(),

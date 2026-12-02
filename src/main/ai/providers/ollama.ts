@@ -57,7 +57,14 @@ export const ollamaAdapter: AIProviderAdapter = {
     const trimmed = payload.trim()
     if (!trimmed) return null
 
-    const parsed = JSON.parse(trimmed) as {
+    let raw: unknown
+    try {
+      raw = JSON.parse(trimmed)
+    } catch {
+      return null
+    }
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+    const parsed = raw as {
       error?: string
       done?: boolean
       message?: { content?: string }

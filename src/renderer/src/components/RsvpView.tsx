@@ -29,8 +29,6 @@ interface RsvpViewProps {
   onWpmChange: (nextWpm: number) => void
   onPlayingChange?: (playing: boolean) => void
   onWheel?: (e: React.WheelEvent) => void
-  voiceSyncEnabled?: boolean
-  voiceAnchorWordIndex?: number
 }
 
 function clampWpm(wpm: number): number {
@@ -51,9 +49,7 @@ export default function RsvpView({
   commandEvent,
   onWpmChange,
   onPlayingChange,
-  onWheel,
-  voiceSyncEnabled = false,
-  voiceAnchorWordIndex
+  onWheel
 }: RsvpViewProps): ReactElement {
   const tokens = useMemo(() => tokenizeRsvp(text), [text])
   const [wordIndex, setWordIndex] = useState(0)
@@ -146,21 +142,6 @@ export default function RsvpView({
     containerRef.current?.focus({ preventScroll: true })
     return () => clearTimer()
   }, [clearTimer])
-
-  // Track spoken word anchor when Voice-Sync is active
-  useEffect(() => {
-    if (!voiceSyncEnabled || voiceAnchorWordIndex === undefined || tokens.length === 0) return
-    const clamped = Math.max(0, Math.min(voiceAnchorWordIndex, tokens.length - 1))
-    if (playingRef.current) {
-      clearTimer()
-      playingRef.current = false
-      setIsPlaying(false)
-    }
-    if (wordIndexRef.current !== clamped) {
-      wordIndexRef.current = clamped
-      setWordIndex(clamped)
-    }
-  }, [voiceSyncEnabled, voiceAnchorWordIndex, tokens.length, clearTimer])
 
   const scheduleFrom = useCallback(
     (startIndex: number, resetClock: boolean) => {
@@ -369,7 +350,7 @@ export default function RsvpView({
       </div>
 
       {showNavBar && (
-        <div className={`reader-nav-bar${compactMode ? ' compact-nav-overlay' : ''}`}>
+        <div className="reader-nav-bar">
           <div className="reader-progress-track" aria-hidden="true">
             <div className="reader-progress-fill" style={{ transform: `scaleX(${progressRatio.toFixed(4)})` }} />
           </div>

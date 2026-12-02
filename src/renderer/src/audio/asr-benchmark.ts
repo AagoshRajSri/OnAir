@@ -11,7 +11,7 @@ import type {
   VadAssetsPayload,
   VoiceModelTier
 } from '../../../shared/types'
-import type { AsrWorkerInMessage, AsrWorkerOutMessage } from '../workers/asr.worker'
+import type { AsrWorkerOutMessage } from '../workers/asr.worker'
 import type { WorkerLike } from './voice-sync-session'
 
 export const BENCHMARK_MAX_RTF = 0.55
@@ -55,11 +55,15 @@ export class AsrBenchmarkController {
   private worker: WorkerLike | null = null
   private cancelled = false
   private runSeq = 0
+  private rejectInFlight: ((err: Error) => void) | null = null
 
   cancel(): void {
     this.runSeq++
     this.cancelled = true
+    const reject = this.rejectInFlight
+    this.rejectInFlight = null
     this.cleanupWorker()
+    reject?.(new Error('Speed test cancelled'))
   }
 
   private cleanupWorker(): void {
@@ -67,7 +71,7 @@ export class AsrBenchmarkController {
     if (!w) return
     this.worker = null
     try {
-      w.postMessage({ type: 'dispose' } as AsrWorkerInMessage)
+      w.postMessage({ type: 'dispose' })
     } catch {
       /* ignore */
     }
@@ -104,12 +108,14 @@ export class AsrBenchmarkController {
         const timer = setTimeout(() => {
           if (settled) return
           settled = true
+          this.rejectInFlight = null
           reject(new Error('Hardware speed test timed out'))
         }, timeoutMs)
 
         const finishResolve = (res: AsrTierBenchmarkResult): void => {
           if (settled) return
           settled = true
+          this.rejectInFlight = null
           clearTimeout(timer)
           resolve(res)
         }
@@ -117,9 +123,12 @@ export class AsrBenchmarkController {
         const finishReject = (err: Error): void => {
           if (settled) return
           settled = true
+          this.rejectInFlight = null
           clearTimeout(timer)
           reject(err)
         }
+
+        this.rejectInFlight = finishReject
 
         worker.onmessage = (ev: MessageEvent<AsrWorkerOutMessage>) => {
           if (this.cancelled) {
@@ -157,7 +166,11 @@ export class AsrBenchmarkController {
           assets.joiner.buffer,
           assets.tokens.buffer
         ]
-        worker.postMessage({ type: 'init', assets }, transfer)
+        try {
+          worker.postMessage({ type: 'init', assets }, transfer)
+        } catch (err) {
+          finishReject(err instanceof Error ? err : new Error('Failed to start ASR benchmark worker'))
+        }
       })
     } finally {
       this.cleanupWorker()

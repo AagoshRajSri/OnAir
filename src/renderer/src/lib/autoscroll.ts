@@ -97,6 +97,10 @@ export class AutoScroller {
     onEnd: () => void,
     onSmoothness?: SmoothnessCallback
   ): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId)
+      this.rafId = null
+    }
     this.stop()
     this.mainScrollActive = true
     this.container = container
@@ -139,6 +143,9 @@ export class AutoScroller {
 
   // ── Voice PD controller public API ─────────────────────────────────────────
 
+  private lastReanchorAt = -Infinity
+  private pendingReanchorScrollTop: number | null = null
+
   /**
    * Arm the PD voice controller.
    * When voice mode is active, `tick()` uses PD-driven velocity instead of
@@ -157,6 +164,8 @@ export class AutoScroller {
     this.lastAppliedScroll = this.pos
     this.voiceVelocityPxS = 0
     this.voiceManualCooldownUntil = 0
+    this.lastReanchorAt = -Infinity
+    this.pendingReanchorScrollTop = null
     this.onVoiceReanchor = onReanchor ?? null
     // Kick RAF if not already running
     if (this.rafId === null) {
@@ -173,6 +182,8 @@ export class AutoScroller {
     this.voiceMode = false
     this.voiceTargetScrollTop = null
     this.voiceVelocityPxS = 0
+    this.lastReanchorAt = -Infinity
+    this.pendingReanchorScrollTop = null
     this.onVoiceReanchor = null
     // Stop RAF only if the main constant-velocity scroll is also inactive
     if (!this.mainScrollActive && this.rafId !== null) {
@@ -215,7 +226,7 @@ export class AutoScroller {
     const deltaSec = stepMs / 1000
     this.lastTimestamp = timestamp
 
-    if (scrollMetricsEnabled && deltaMs > 0) {
+    if (scrollMetricsEnabled && deltaMs > 0 && deltaMs <= 1000) {
       this.frameDeltas.push(deltaMs)
       this.elapsedMs += deltaMs
 
@@ -247,7 +258,18 @@ export class AutoScroller {
         this.voiceManualCooldownUntil = now + VOICE_COOLDOWN_MS
         this.voicePos = currentScroll
         this.voiceVelocityPxS = 0
-        this.onVoiceReanchor?.(currentScroll)
+        if (now - this.lastReanchorAt >= 150) {
+          this.lastReanchorAt = now
+          this.pendingReanchorScrollTop = null
+          this.onVoiceReanchor?.(currentScroll)
+        } else {
+          this.pendingReanchorScrollTop = currentScroll
+        }
+      } else if (this.pendingReanchorScrollTop !== null && now - this.lastReanchorAt >= 150) {
+        const pending = this.pendingReanchorScrollTop
+        this.pendingReanchorScrollTop = null
+        this.lastReanchorAt = now
+        this.onVoiceReanchor?.(pending)
       }
 
       const isCoolingDown = now < this.voiceManualCooldownUntil
@@ -313,7 +335,7 @@ export class AutoScroller {
         this.pos = 0
         this.container.scrollTop = 0
         this.lastAppliedScroll = 0
-        this.lastTimestamp = performance.now()
+        this.lastTimestamp = timestamp
         this.rafId = requestAnimationFrame(this.tick)
         return
       }

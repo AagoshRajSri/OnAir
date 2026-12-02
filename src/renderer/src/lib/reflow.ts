@@ -63,9 +63,19 @@ export function reflowWrappedText(raw: string): string {
 }
 
 export function countWords(text: string): number {
-  const trimmed = text.trim()
-  if (!trimmed) return 0
-  return trimmed.split(/\s+/).length
+  let count = 0
+  let inWord = false
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i)
+    const isSpace = c === 32 || (c >= 9 && c <= 13) || c === 160 || /\s/.test(text[i])
+    if (isSpace) {
+      inWord = false
+    } else if (!inWord) {
+      inWord = true
+      count++
+    }
+  }
+  return count
 }
 
 /** Estimate speaking time remaining in seconds given word count and average speech pace (default 150 WPM). */

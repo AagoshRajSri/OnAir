@@ -130,15 +130,13 @@ export function IconSettings({ size = 14, className }: IconProps): ReactElement 
 }
 
 export function IconEye({
-  hidden = false,
   size = 14,
   className
-}: IconProps & { hidden?: boolean }): ReactElement {
+}: IconProps): ReactElement {
   return (
     <svg {...DEFAULT_SVG_PROPS} width={size} height={size} className={joinClass(className)}>
       <path d="M1.8 8s2.3-4.2 6.2-4.2S14.2 8 14.2 8s-2.3 4.2-6.2 4.2S1.8 8 1.8 8z" />
       <circle cx="8" cy="8" r="1.8" />
-      {hidden && <path d="M2.5 13.5l11-11" />}
     </svg>
   )
 }

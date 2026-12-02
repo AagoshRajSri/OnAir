@@ -23,6 +23,9 @@ export function parseMaxTrials(csv: string): Map<string, number> {
   return maxTrials
 }
 
+const METRIC_NAME_RE = /^[a-zA-Z0-9._-]{1,64}$/
+const VALID_PHASES = new Set<MetricsMarkPayload['phase']>(['start', 'end', 'duration'])
+
 export class Metrics {
   private starts = new Map<string, number>()
   private trials = new Map<string, number>()
@@ -85,6 +88,7 @@ export class Metrics {
 
   handleMark(payload: MetricsMarkPayload): void {
     if (!this.enabled || !payload || typeof payload.metric !== 'string') return
+    if (!METRIC_NAME_RE.test(payload.metric) || !VALID_PHASES.has(payload.phase)) return
     if (typeof payload.timeMs !== 'number' || !Number.isFinite(payload.timeMs)) return
     if (payload.phase === 'start') {
       this.start(payload.metric, payload.timeMs)
@@ -96,7 +100,7 @@ export class Metrics {
   }
 
   async record(metric: string, milliseconds: number): Promise<void> {
-    if (!this.enabled || !Number.isFinite(milliseconds)) return
+    if (!this.enabled || !METRIC_NAME_RE.test(metric) || !Number.isFinite(milliseconds)) return
     this.writeQueue = this.writeQueue
       .catch(() => {})
       .then(async () => {

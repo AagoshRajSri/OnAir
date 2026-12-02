@@ -173,8 +173,6 @@ export const VAD_ASSET_MANIFEST: readonly AsrAssetEntry[] = [
   }
 ] as const
 
-export const ASR_TOTAL_MANIFEST_BYTES = ASR_TIER_TOTAL_BYTES.standard
-
 export const VAD_TOTAL_MANIFEST_BYTES = VAD_ASSET_MANIFEST.reduce(
   (sum, item) => sum + item.sizeBytes,
   0
@@ -310,12 +308,21 @@ async function cleanupTmpFile(tmpPath: string): Promise<void> {
   }
 }
 
+async function readOwnFileBytes(filePath: string): Promise<Uint8Array> {
+  const buf = await fs.readFile(filePath)
+  if (buf.byteOffset === 0 && buf.byteLength === buf.buffer.byteLength) {
+    return new Uint8Array(buf.buffer)
+  }
+  return new Uint8Array(buf)
+}
+
 async function streamBodyToTmpFile(
   body: NodeReadableStream,
   tmpPath: string,
   totalBytes: number,
   fileName: string,
   baseDownloadedBytes: number,
+  maxFileBytes: number,
   signal?: AbortSignal,
   onProgress?: (p: AsrDownloadProgress) => void,
   tier?: VoiceModelTier
@@ -325,6 +332,7 @@ async function streamBodyToTmpFile(
   let streamError: Error | null = null
   let rejectPendingWait: ((err: Error) => void) | null = null
   let fileBytes = 0
+  let nodeStream: Readable | null = null
 
   writeStream.on('error', (err) => {
     streamError = err instanceof Error ? err : new Error(String(err))
@@ -335,8 +343,29 @@ async function streamBodyToTmpFile(
     }
   })
 
+  const onAbort = (): void => {
+    const cancelErr = new Error('Download cancelled')
+    streamError = cancelErr
+    if (rejectPendingWait) {
+      const rej = rejectPendingWait
+      rejectPendingWait = null
+      rej(cancelErr)
+    }
+    try {
+      nodeStream?.destroy(cancelErr)
+    } catch {
+      /* ignore */
+    }
+    try {
+      writeStream.destroy()
+    } catch {
+      /* ignore */
+    }
+  }
+  signal?.addEventListener('abort', onAbort, { once: true })
+
   try {
-    const nodeStream = Readable.fromWeb(body)
+    nodeStream = Readable.fromWeb(body)
     for await (const chunk of nodeStream) {
       if (signal?.aborted) {
         throw new Error('Download cancelled')
@@ -345,8 +374,11 @@ async function streamBodyToTmpFile(
         throw streamError
       }
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
-      hash.update(buf)
       fileBytes += buf.length
+      if (maxFileBytes > 0 && fileBytes > maxFileBytes) {
+        throw new Error(`${fileName} exceeded expected size (${fileBytes} > ${maxFileBytes} bytes)`)
+      }
+      hash.update(buf)
 
       await new Promise<void>((resolve, reject) => {
         if (streamError) {
@@ -417,6 +449,7 @@ async function streamBodyToTmpFile(
 
     return { fileBytes, digest: hash.digest('hex') }
   } finally {
+    signal?.removeEventListener('abort', onAbort)
     if (!writeStream.closed) {
       await new Promise<void>((resolve) => {
         writeStream.once('close', resolve)
@@ -456,6 +489,7 @@ async function downloadSingleAsset(
       totalBytes,
       entry.fileName,
       baseDownloadedBytes,
+      entry.sizeBytes,
       signal,
       onProgress,
       tier
@@ -480,7 +514,11 @@ export async function startAsrDownload(
   const onProgress = typeof tierOrOnProgress === 'function' ? tierOrOnProgress : maybeOnProgress
 
   if (activeDownloadPromise) {
-    return activeDownloadPromise
+    if (activeDownloadTier === tier) {
+      return activeDownloadPromise
+    }
+    cancelAsrDownload()
+    await activeDownloadPromise.catch(() => {})
   }
 
   delete tierErrors[tier]
@@ -488,7 +526,12 @@ export async function startAsrDownload(
   activeAbortController = controller
   activeDownloadTier = tier
   const manifest = ASR_TIER_MANIFESTS[tier]
-  const manifestTotalBytes = ASR_TIER_TOTAL_BYTES[tier]
+  const vadInitial = await getVadStatus()
+  const vadDownloadBytes = vadInitial.installed
+    ? 0
+    : VAD_TAR_SIZE_BYTES +
+      VAD_ASSET_MANIFEST.filter((e) => e.url !== VAD_TAR_URL).reduce((s, e) => s + e.sizeBytes, 0)
+  const overallTotalBytes = ASR_TIER_TOTAL_BYTES[tier] + vadDownloadBytes
 
   activeDownloadPromise = (async () => {
     const dir = getAsrCacheDir(tier)
@@ -504,7 +547,7 @@ export async function startAsrDownload(
           entry,
           dir,
           completedBytes,
-          manifestTotalBytes,
+          overallTotalBytes,
           controller.signal,
           onProgress,
           tier
@@ -517,7 +560,8 @@ export async function startAsrDownload(
         if (controller.signal.aborted) {
           throw new Error('Download cancelled')
         }
-        await startVadDownload(onProgress, controller.signal, tier)
+        await startVadDownload(onProgress, controller.signal, tier, completedBytes, overallTotalBytes)
+        completedBytes += vadDownloadBytes
       }
 
       // Remove superseded older model directories once the updated pack is verified
@@ -527,8 +571,8 @@ export async function startAsrDownload(
         state: 'completed',
         tier,
         file: '',
-        downloadedBytes: manifestTotalBytes,
-        totalBytes: manifestTotalBytes,
+        downloadedBytes: overallTotalBytes,
+        totalBytes: overallTotalBytes,
         percent: 100
       }
       emitProgress(doneProgress)
@@ -548,8 +592,8 @@ export async function startAsrDownload(
         tier,
         file: '',
         downloadedBytes: completedBytes,
-        totalBytes: manifestTotalBytes,
-        percent: Math.min(100, Math.round((completedBytes / manifestTotalBytes) * 100)),
+        totalBytes: overallTotalBytes,
+        percent: Math.min(100, Math.round((completedBytes / overallTotalBytes) * 100)),
         error: msg
       }
       emitProgress(failProgress)
@@ -581,10 +625,10 @@ export async function deleteAsrCache(tier: VoiceModelTier = 'standard'): Promise
   delete tierErrors[tier]
   await fs.rm(getAsrCacheDir(tier), { recursive: true, force: true })
 
-  // Preserve shared Silero VAD v5 if the other tier is still installed.
+  // Preserve shared Silero VAD v5 if the other tier is still installed or actively downloading.
   const otherTier: VoiceModelTier = tier === 'standard' ? 'high-accuracy' : 'standard'
   const otherFiles = await inspectTierAsrFiles(otherTier)
-  if (!otherFiles.installed) {
+  if (!otherFiles.installed && !activeDownloadPromise) {
     await fs.rm(getVadCacheDir(), { recursive: true, force: true })
   }
 
@@ -608,20 +652,15 @@ export async function loadAsrAssets(tier: VoiceModelTier = 'standard'): Promise<
   }
 
   try {
-    const readFileBytes = async (fileName: string): Promise<Uint8Array> => {
-      const buf = await fs.readFile(path.join(dir, fileName))
-      return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
-    }
-
     const [wasmGlue, asrWrapper, wasmBinary, encoder, decoder, joiner, tokens] =
       await Promise.all([
-        readFileBytes(fileFor('wasmGlue')),
-        readFileBytes(fileFor('asrWrapper')),
-        readFileBytes(fileFor('wasmBinary')),
-        readFileBytes(fileFor('encoder')),
-        readFileBytes(fileFor('decoder')),
-        readFileBytes(fileFor('joiner')),
-        readFileBytes(fileFor('tokens'))
+        readOwnFileBytes(path.join(dir, fileFor('wasmGlue'))),
+        readOwnFileBytes(path.join(dir, fileFor('asrWrapper'))),
+        readOwnFileBytes(path.join(dir, fileFor('wasmBinary'))),
+        readOwnFileBytes(path.join(dir, fileFor('encoder'))),
+        readOwnFileBytes(path.join(dir, fileFor('decoder'))),
+        readOwnFileBytes(path.join(dir, fileFor('joiner'))),
+        readOwnFileBytes(path.join(dir, fileFor('tokens')))
       ])
 
     // Combine Emscripten WASM glue + sherpa-onnx OnlineRecognizer wrapper into a single Blob-ready script
@@ -698,7 +737,9 @@ let activeVadDownloadPromise: Promise<void> | null = null
 export async function startVadDownload(
   onProgress?: (p: AsrDownloadProgress) => void,
   signal?: AbortSignal,
-  tier?: VoiceModelTier
+  tier?: VoiceModelTier,
+  baseDownloadedBytes = 0,
+  overallTotalBytes = VAD_TAR_SIZE_BYTES
 ): Promise<void> {
   if (activeVadDownloadPromise) return activeVadDownloadPromise
 
@@ -707,22 +748,23 @@ export async function startVadDownload(
     await fs.mkdir(dir, { recursive: true })
 
     const tmpTar = path.join(dir, 'vad.tar.bz2.tmp')
+    const stageDir = path.join(dir, '.vad-extract.tmp')
     await cleanupTmpFile(tmpTar)
+    await fs.rm(stageDir, { recursive: true, force: true })
 
     const res = await fetch(VAD_TAR_URL, { redirect: 'follow', signal })
     if (!res.ok || !res.body) {
       throw new Error(`VAD download failed: HTTP ${res.status}`)
     }
 
-    const totalBytes = VAD_TAR_SIZE_BYTES
-
     try {
-      const { digest: tarDigest } = await streamBodyToTmpFile(
+      const { fileBytes: tarBytes, digest: tarDigest } = await streamBodyToTmpFile(
         res.body as unknown as NodeReadableStream,
         tmpTar,
-        totalBytes,
+        overallTotalBytes,
         'sherpa-onnx-wasm-simd-v1.13.6-vad.tar.bz2',
-        0,
+        baseDownloadedBytes,
+        VAD_TAR_SIZE_BYTES,
         signal,
         onProgress,
         tier
@@ -734,34 +776,41 @@ export async function startVadDownload(
 
       const tarEntries = VAD_ASSET_MANIFEST.filter((e) => e.url === VAD_TAR_URL)
       const tarMembers = tarEntries.map((e) => `${VAD_TAR_PREFIX}/${e.fileName}`)
-      await execFileAsync('tar', ['-xjf', tmpTar, '-C', dir, ...tarMembers], {
-        windowsHide: true
+      await fs.mkdir(stageDir, { recursive: true })
+      await execFileAsync('tar', ['-xjf', tmpTar, '-C', stageDir, ...tarMembers], {
+        windowsHide: true,
+        signal
       })
 
+      // Verify SHA-256 of ALL staged files before moving any into final VAD cache dir
       for (const entry of tarEntries) {
-        const extractedPath = path.join(dir, VAD_TAR_PREFIX, entry.fileName)
-        const destPath = path.join(dir, entry.fileName)
-        await fs.rename(extractedPath, destPath)
-        await verifySha256(destPath, entry.sha256)
+        const extractedPath = path.join(stageDir, VAD_TAR_PREFIX, entry.fileName)
+        await verifySha256(extractedPath, entry.sha256)
       }
-      await fs.rm(path.join(dir, VAD_TAR_PREFIX), { recursive: true, force: true })
+      for (const entry of tarEntries) {
+        const extractedPath = path.join(stageDir, VAD_TAR_PREFIX, entry.fileName)
+        await fs.rename(extractedPath, path.join(dir, entry.fileName))
+      }
 
       // Download standalone Silero VAD v5 ONNX model
       const vadModelEntries = VAD_ASSET_MANIFEST.filter((e) => e.url !== VAD_TAR_URL)
       const abortSig = signal ?? new AbortController().signal
+      let vadBase = baseDownloadedBytes + tarBytes
       for (const entry of vadModelEntries) {
-        await downloadSingleAsset(
+        const bytes = await downloadSingleAsset(
           entry,
           dir,
-          0,
-          entry.sizeBytes,
+          vadBase,
+          overallTotalBytes,
           abortSig,
           onProgress,
           tier
         )
+        vadBase += bytes
       }
     } finally {
       await cleanupTmpFile(tmpTar)
+      await fs.rm(stageDir, { recursive: true, force: true })
     }
   })()
 
@@ -777,16 +826,11 @@ export async function startVadDownload(
  */
 export async function loadVadAssets(): Promise<VadAssetsPayload> {
   const dir = getVadCacheDir()
-  const readFileBytes = async (fileName: string): Promise<Uint8Array> => {
-    const buf = await fs.readFile(path.join(dir, fileName))
-    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
-  }
-
   const [vadGlueJs, vadWrapperJs, vadWasmBinary, vadModel] = await Promise.all([
-    readFileBytes('sherpa-onnx-wasm-main-vad.js'),
-    readFileBytes('sherpa-onnx-vad.js'),
-    readFileBytes('sherpa-onnx-wasm-main-vad.wasm'),
-    readFileBytes('silero_vad_v5.onnx')
+    readOwnFileBytes(path.join(dir, 'sherpa-onnx-wasm-main-vad.js')),
+    readOwnFileBytes(path.join(dir, 'sherpa-onnx-vad.js')),
+    readOwnFileBytes(path.join(dir, 'sherpa-onnx-wasm-main-vad.wasm')),
+    readOwnFileBytes(path.join(dir, 'silero_vad_v5.onnx'))
   ])
 
   return { vadGlueJs, vadWrapperJs, vadWasmBinary, vadModel }

@@ -90,13 +90,14 @@ let sentCount = 0
 let lastSentAt: number | null = null
 let manualResendSeq = 0
 const streamingTabs = new Set<number>()
-const senderSid = crypto.randomUUID()
+let senderSid = crypto.randomUUID()
 let remoteKey: CryptoKey | null = null
 let remoteRoomId = ''
 let remoteOutgoingSeq = 0
 let remoteReceiverOnline = false
-let lastRemoteIncomingSeq = -1
-let activeWsUrl = ''
+const lastRemoteIncomingSeqBySid = new Map<string, number>()
+let activeWsBaseUrl = ''
+let reconnectEpoch = 0
 let connectPromise: Promise<void> | null = null
 let relaySendQueue: Promise<void> = Promise.resolve()
 
@@ -267,13 +268,15 @@ function clearTimers(): void {
 }
 
 function disconnectSocket(): void {
+  reconnectEpoch++
   clearTimers()
   coalescedMessage = null
   coalescedIsManual = false
   remoteKey = null
   remoteRoomId = ''
   remoteReceiverOnline = false
-  lastRemoteIncomingSeq = -1
+  lastRemoteIncomingSeqBySid.clear()
+  activeWsBaseUrl = ''
   if (socket) {
     try {
       socket.onopen = null
@@ -292,21 +295,25 @@ function disconnectSocket(): void {
 
 function scheduleReconnect(): void {
   if (!isActiveModeConfigured() || reconnectTimer || rejectedAuth) return
-  void hasAnyEnabledTab().then((anyEnabled) => {
-    if (!anyEnabled && !pendingMessage) {
-      if (idleRetryCount >= 2) return
-      idleRetryCount += 1
-    } else {
-      idleRetryCount = 0
-    }
-    if (reconnectTimer || !isActiveModeConfigured() || rejectedAuth) return
-    const delay = reconnectDelayMs
-    reconnectDelayMs = Math.min(RECONNECT_MAX_MS, reconnectDelayMs * 2)
-    reconnectTimer = setTimeout(() => {
-      reconnectTimer = null
-      void connectWebSocket()
-    }, delay)
-  })
+  const epoch = reconnectEpoch
+  void hasAnyEnabledTab()
+    .then((anyEnabled) => {
+      if (epoch !== reconnectEpoch) return
+      if (!anyEnabled && !pendingMessage) {
+        if (idleRetryCount >= 2) return
+        idleRetryCount += 1
+      } else {
+        idleRetryCount = 0
+      }
+      if (reconnectTimer || !isActiveModeConfigured() || rejectedAuth) return
+      const delay = reconnectDelayMs
+      reconnectDelayMs = Math.min(RECONNECT_MAX_MS, reconnectDelayMs * 2)
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null
+        void connectWebSocket()
+      }, delay)
+    })
+    .catch(() => {})
 }
 
 function sendRelayEncrypted(ws: WebSocket, payload: RelayPlaintextMessage): Promise<void> {
@@ -345,14 +352,14 @@ async function performConnectWebSocket(): Promise<void> {
   await loadConfig()
   const isRemote = activeConfig.bridgeMode === 'remote'
 
-  let wsUrl = ''
+  let wsBaseUrl = ''
   let parsedRemoteCode: ReturnType<typeof parsePairingCode> = null
   if (isRemote) {
     const normalizedUrl = normalizeRelayUrl(activeConfig.remoteRelayUrl)
     parsedRemoteCode = parsePairingCode(activeConfig.remotePairingCode)
     if (!normalizedUrl || !parsedRemoteCode) {
       disconnectSocket()
-      activeWsUrl = ''
+      activeWsBaseUrl = ''
       lastError = connectInitiatedByUser
         ? !normalizedUrl
           ? 'Enter a valid Relay Worker URL (https:// or wss://).'
@@ -361,21 +368,21 @@ async function performConnectWebSocket(): Promise<void> {
       rejectedAuth = false
       return
     }
-    wsUrl = `${buildRoomWsUrl(normalizedUrl, parsedRemoteCode.roomId, 'sender')}&sid=${encodeURIComponent(senderSid)}`
+    wsBaseUrl = buildRoomWsUrl(normalizedUrl, parsedRemoteCode.roomId, 'sender')
   } else {
     if (!activeConfig.bridgeToken) {
       disconnectSocket()
-      activeWsUrl = ''
+      activeWsBaseUrl = ''
       lastError = null
       rejectedAuth = false
       return
     }
-    wsUrl = `ws://127.0.0.1:${activeConfig.bridgePort}`
+    wsBaseUrl = `ws://127.0.0.1:${activeConfig.bridgePort}`
   }
 
   if (
     socket &&
-    activeWsUrl === wsUrl &&
+    activeWsBaseUrl === wsBaseUrl &&
     (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING)
   ) {
     // Check for zombie: OPEN but no pong for >35s
@@ -391,14 +398,19 @@ async function performConnectWebSocket(): Promise<void> {
     disconnectSocket()
   }
 
+  let wsUrl = wsBaseUrl
   if (isRemote && parsedRemoteCode) {
+    // Mint a fresh senderSid whenever remoteOutgoingSeq resets to 0 so desktop
+    // never drops frames as replays against a prior socket's sequence numbers.
+    senderSid = crypto.randomUUID()
+    wsUrl = `${wsBaseUrl}&sid=${encodeURIComponent(senderSid)}`
     remoteKey = await deriveRoomAesKey(parsedRemoteCode.roomId, parsedRemoteCode.secretBytes)
     remoteRoomId = parsedRemoteCode.roomId
     remoteOutgoingSeq = 0
-    lastRemoteIncomingSeq = -1
+    lastRemoteIncomingSeqBySid.clear()
     remoteReceiverOnline = false
   }
-  activeWsUrl = wsUrl
+  activeWsBaseUrl = wsBaseUrl
 
   clearTimers()
   connectionState = 'connecting'
@@ -417,11 +429,20 @@ async function performConnectWebSocket(): Promise<void> {
   }
   socket = ws
 
-  // 10s handshake timeout — if still CONNECTING after 10s treat as stale
+  // 10s handshake timeout — if still CONNECTING after 10s treat as stale without double onclose handling
   connectTimeoutTimer = setTimeout(() => {
     connectTimeoutTimer = null
     if (socket === ws && ws.readyState === WebSocket.CONNECTING) {
-      ws.close()
+      socket = null
+      ws.onopen = null
+      ws.onmessage = null
+      ws.onerror = null
+      ws.onclose = null
+      try {
+        ws.close()
+      } catch {
+        /* ignore */
+      }
       connectionState = 'disconnected'
       void updateActionBadge()
       scheduleReconnect()
@@ -494,12 +515,16 @@ async function performConnectWebSocket(): Promise<void> {
     }
 
     keepaliveTimer = setInterval(() => {
-      if (ws.readyState === WebSocket.OPEN) {
-        try {
-          ws.send(JSON.stringify({ type: 'ping' }))
-        } catch {
-          /* ignore */
-        }
+      if (ws.readyState !== WebSocket.OPEN) return
+      if (lastPongAt > 0 && Date.now() - lastPongAt > 35_000) {
+        disconnectSocket()
+        scheduleReconnect()
+        return
+      }
+      try {
+        ws.send(JSON.stringify({ type: 'ping' }))
+      } catch {
+        /* ignore */
       }
     }, KEEPALIVE_INTERVAL_MS)
 
@@ -549,7 +574,8 @@ async function performConnectWebSocket(): Promise<void> {
         return
       }
       if (isRelayWireEnvelope(msg) && remoteKey && remoteRoomId) {
-        if (msg.seq <= lastRemoteIncomingSeq) return
+        const prevSidSeq = lastRemoteIncomingSeqBySid.get(msg.sid) ?? -1
+        if (msg.seq <= prevSidSeq) return
         void decryptRelayEnvelope({
           key: remoteKey,
           roomId: remoteRoomId,
@@ -557,8 +583,13 @@ async function performConnectWebSocket(): Promise<void> {
           envelope: msg
         })
           .then((plaintext) => {
-            if (socket !== ws || msg.seq <= lastRemoteIncomingSeq) return
-            lastRemoteIncomingSeq = msg.seq
+            const latestSidSeq = lastRemoteIncomingSeqBySid.get(msg.sid) ?? -1
+            if (socket !== ws || msg.seq <= latestSidSeq) return
+            lastRemoteIncomingSeqBySid.set(msg.sid, msg.seq)
+            if (lastRemoteIncomingSeqBySid.size > 50) {
+              const oldest = lastRemoteIncomingSeqBySid.keys().next().value
+              if (oldest !== undefined) lastRemoteIncomingSeqBySid.delete(oldest)
+            }
             if (plaintext.type === 'welcome' && typeof plaintext.streamOnlyNew === 'boolean') {
               void applyStreamOnlyNewConfig(plaintext.streamOnlyNew, !plaintext.streamOnlyNew)
               return
@@ -791,10 +822,14 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   streamingTabs.delete(tabId)
   void (async () => {
-    const map = await getEnabledTabsMap()
-    if (String(tabId) in map) {
-      delete map[String(tabId)]
-      await chrome.storage.session.set({ [ENABLED_TABS_KEY]: map })
+    try {
+      const map = await getEnabledTabsMap()
+      if (String(tabId) in map) {
+        delete map[String(tabId)]
+        await chrome.storage.session.set({ [ENABLED_TABS_KEY]: map })
+      }
+    } catch {
+      /* ignore session storage cleanup errors */
     }
   })()
 })
@@ -812,6 +847,12 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   }
 })
 
+function isPopupSender(sender: chrome.runtime.MessageSender): boolean {
+  if (sender.tab || sender.id !== chrome.runtime.id) return false
+  if (sender.url && !sender.url.startsWith(chrome.runtime.getURL(''))) return false
+  return true
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (!message || typeof message !== 'object') return false
 
@@ -819,14 +860,29 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     const detected = providerFromUrl(sender.tab?.url)
     if (detected) activeProvider = detected
     const tabId = sender.tab?.id
-    void Promise.all([isTabEnabled(tabId), loadConfig()]).then(([enabled, cfg]) => {
-      if (tabId !== undefined) void updateActionBadge(tabId)
-      sendResponse({ enabled, streamOnlyNew: cfg.streamOnlyNew })
-    })
+    void Promise.all([isTabEnabled(tabId), loadConfig()])
+      .then(([enabled, cfg]) => {
+        if (tabId !== undefined) void updateActionBadge(tabId)
+        sendResponse({ enabled, streamOnlyNew: cfg.streamOnlyNew })
+      })
+      .catch(() => {
+        sendResponse({ enabled: false, streamOnlyNew: true })
+      })
     return true
   }
 
-  if (message.type === 'content' || message.type === 'bridge-content') {
+  if (message.type === 'content') {
+    if (
+      typeof message.id !== 'string' ||
+      !message.id.trim() ||
+      typeof message.seq !== 'number' ||
+      !Number.isInteger(message.seq) ||
+      message.seq < 0 ||
+      typeof message.text !== 'string'
+    ) {
+      sendResponse({ ok: false })
+      return false
+    }
     idleRetryCount = 0  // content arriving means user is active — reset backoff
     const tabId = sender.tab?.id
     const detectedProvider = providerFromUrl(sender.tab?.url)
@@ -835,87 +891,102 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         ? message.provider
         : detectedProvider ?? 'chatgpt'
     const clientTimestamp =
-      typeof message.t0 === 'number'
+      typeof message.t0 === 'number' && Number.isFinite(message.t0)
         ? message.t0
-        : typeof message.sentAt === 'number'
+        : typeof message.sentAt === 'number' && Number.isFinite(message.sentAt)
           ? message.sentAt
           : performance.timeOrigin + performance.now()
     const isFinal = Boolean(message.final)
 
     void (async () => {
-      if (!(await isTabEnabled(tabId))) {
+      try {
+        if (!(await isTabEnabled(tabId))) {
+          sendResponse({ ok: false })
+          return
+        }
+        if (tabId !== undefined) {
+          if (isFinal) streamingTabs.delete(tabId)
+          else streamingTabs.add(tabId)
+          void updateActionBadge(tabId)
+        }
+        await sendToBridge({
+          type: 'content',
+          id: message.id,
+          seq: message.seq,
+          text: message.text,
+          final: isFinal,
+          provider,
+          sentAt: clientTimestamp
+        })
+        sendResponse({ ok: true })
+      } catch {
         sendResponse({ ok: false })
-        return
       }
-      if (tabId !== undefined) {
-        if (isFinal) streamingTabs.delete(tabId)
-        else streamingTabs.add(tabId)
-        void updateActionBadge(tabId)
-      }
-      await sendToBridge({
-        type: 'content',
-        id: String(message.id),
-        seq: Number(message.seq),
-        text: String(message.text),
-        final: isFinal,
-        provider,
-        sentAt: clientTimestamp
-      })
-      sendResponse({ ok: true })
     })()
     return true
   }
 
   if (message.type === 'popup-get-state') {
+    if (!isPopupSender(sender)) return false
     const tabId = typeof message.tabId === 'number' ? message.tabId : undefined
     void (async () => {
-      const cfg = await loadConfig()
-      if (isActiveModeConfigured(cfg) && connectionState === 'disconnected' && !rejectedAuth) {
-        void connectWebSocket()
+      try {
+        const cfg = await loadConfig()
+        if (isActiveModeConfigured(cfg) && connectionState === 'disconnected' && !rejectedAuth) {
+          void connectWebSocket()
+        }
+        const [tabEnabled, pingRes] = await Promise.all([
+          isTabEnabled(tabId),
+          pingContentScript(tabId)
+        ])
+        sendResponse({
+          extensionId: chrome.runtime.id,
+          bridgeMode: cfg.bridgeMode,
+          port: cfg.bridgePort,
+          token: cfg.bridgeToken,
+          remoteRelayUrl: cfg.remoteRelayUrl,
+          remotePairingCode: cfg.remotePairingCode,
+          remoteReceiverOnline,
+          streamOnlyNew: cfg.streamOnlyNew,
+          tabEnabled,
+          contentAttached: Boolean(pingRes?.alive),
+          isStreaming: Boolean(pingRes?.isStreaming),
+          hasReply: Boolean(pingRes?.hasReply),
+          sentCount,
+          lastSentAt,
+          connectionState,
+          lastError
+        })
+      } catch {
+        sendResponse(null)
       }
-      const [tabEnabled, pingRes] = await Promise.all([
-        isTabEnabled(tabId),
-        pingContentScript(tabId)
-      ])
-      sendResponse({
-        extensionId: chrome.runtime.id,
-        bridgeMode: cfg.bridgeMode,
-        port: cfg.bridgePort,
-        token: cfg.bridgeToken,
-        remoteRelayUrl: cfg.remoteRelayUrl,
-        remotePairingCode: cfg.remotePairingCode,
-        remoteReceiverOnline,
-        streamOnlyNew: cfg.streamOnlyNew,
-        tabEnabled,
-        contentAttached: Boolean(pingRes?.alive),
-        isStreaming: Boolean(pingRes?.isStreaming),
-        hasReply: Boolean(pingRes?.hasReply),
-        sentCount,
-        lastSentAt,
-        connectionState,
-        lastError
-      })
     })()
     return true
   }
 
   if (message.type === 'popup-set-tab-enabled') {
+    if (!isPopupSender(sender)) return false
     const tabId = Number(message.tabId)
     const enabled = Boolean(message.enabled)
     void (async () => {
-      const contentAttached = await setTabEnabled(tabId, enabled)
-      if (enabled) {
-        connectInitiatedByUser = true
-        rejectedAuth = false
-        reconnectDelayMs = RECONNECT_MIN_MS
-        await connectWebSocket()
+      try {
+        const contentAttached = await setTabEnabled(tabId, enabled)
+        if (enabled) {
+          connectInitiatedByUser = true
+          rejectedAuth = false
+          reconnectDelayMs = RECONNECT_MIN_MS
+          await connectWebSocket()
+        }
+        sendResponse({ ok: true, enabled, contentAttached })
+      } catch {
+        sendResponse({ ok: false, enabled: false, contentAttached: false })
       }
-      sendResponse({ ok: true, enabled, contentAttached })
     })()
     return true
   }
 
   if (message.type === 'popup-send-latest') {
+    if (!isPopupSender(sender)) return false
     const tabId = Number(message.tabId)
     void (async () => {
       try {
@@ -950,16 +1021,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === 'popup-reconnect') {
+    if (!isPopupSender(sender)) return false
     reconnectDelayMs = RECONNECT_MIN_MS
     idleRetryCount = 0
     connectInitiatedByUser = true
     rejectedAuth = false
     disconnectSocket()
-    void connectWebSocket().then(() => {
-      setTimeout(() => {
+    void connectWebSocket()
+      .then(() => {
+        setTimeout(() => {
+          sendResponse({ connectionState, lastError })
+        }, 180)
+      })
+      .catch(() => {
         sendResponse({ connectionState, lastError })
-      }, 180)
-    })
+      })
     return true
   }
 

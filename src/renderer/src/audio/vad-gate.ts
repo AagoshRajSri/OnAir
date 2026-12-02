@@ -70,11 +70,15 @@ export interface VadStepResult {
   endpoint: boolean
 }
 
+const EMPTY_FORWARD: Float32Array[] = []
+
 export class VadHangover {
   private state: VadGateState = 'silence'
   private remainingHangover = 0
   private readonly ring: RingBuffer<Float32Array>
   private readonly hangoverWindows: number
+  private readonly singleForward: Float32Array[] = []
+  private readonly stepResult: VadStepResult = { forward: EMPTY_FORWARD, endpoint: false }
 
   constructor(
     preSpeechWindows = VAD_PRE_SPEECH_WINDOWS,
@@ -95,23 +99,34 @@ export class VadHangover {
         this.state = 'speech'
         this.remainingHangover = this.hangoverWindows
         pre.push(samples)
-        return { forward: pre, endpoint: false }
+        this.stepResult.forward = pre
+        this.stepResult.endpoint = false
+        return this.stepResult
       }
       this.state = 'speech'
       this.remainingHangover = this.hangoverWindows
-      return { forward: [samples], endpoint: false }
+      this.singleForward[0] = samples
+      this.stepResult.forward = this.singleForward
+      this.stepResult.endpoint = false
+      return this.stepResult
     }
 
     // isSpeech === false
     if (this.state === 'silence') {
       this.ring.push(samples)
-      return { forward: [], endpoint: false }
+      this.singleForward.length = 0
+      this.stepResult.forward = EMPTY_FORWARD
+      this.stepResult.endpoint = false
+      return this.stepResult
     }
 
     if (this.hangoverWindows === 0) {
       this.state = 'silence'
       this.remainingHangover = 0
-      return { forward: [], endpoint: true }
+      this.singleForward.length = 0
+      this.stepResult.forward = EMPTY_FORWARD
+      this.stepResult.endpoint = true
+      return this.stepResult
     }
 
     if (this.state === 'speech') {
@@ -121,18 +136,25 @@ export class VadHangover {
       this.remainingHangover--
     }
 
+    this.singleForward[0] = samples
+    this.stepResult.forward = this.singleForward
     if (this.remainingHangover <= 0) {
       this.state = 'silence'
       this.remainingHangover = 0
-      return { forward: [samples], endpoint: true }
+      this.stepResult.endpoint = true
+      return this.stepResult
     }
 
-    return { forward: [samples], endpoint: false }
+    this.stepResult.endpoint = false
+    return this.stepResult
   }
 
   reset(): void {
     this.state = 'silence'
     this.remainingHangover = 0
+    this.singleForward.length = 0
+    this.stepResult.forward = EMPTY_FORWARD
+    this.stepResult.endpoint = false
     this.ring.clear()
   }
 }

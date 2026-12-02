@@ -1,6 +1,7 @@
 import { app, safeStorage } from 'electron'
 import { promises as fs } from 'fs'
 import { dirname, join } from 'path'
+import { randomBytes } from 'crypto'
 import type { AIProviderId } from '../shared/types'
 
 const VALID_PROVIDERS: ReadonlySet<AIProviderId> = new Set([
@@ -26,17 +27,34 @@ const REMOTE_PAIRING_SLOT = 'remotePairing' as const
 type SecretSlot = AIProviderId | typeof REMOTE_PAIRING_SLOT
 type SecretsMap = Partial<Record<SecretSlot, string>>
 
-function assertValidProvider(provider: string): asserts provider is AIProviderId {
-  if (!VALID_PROVIDERS.has(provider as AIProviderId)) {
-    throw new Error(`Unsupported AI provider: ${provider}`)
+function assertValidProvider(provider: unknown): asserts provider is AIProviderId {
+  if (typeof provider !== 'string' || !VALID_PROVIDERS.has(provider as AIProviderId)) {
+    throw new Error(`Unsupported AI provider: ${typeof provider === 'string' ? provider : typeof provider}`)
   }
 }
 
 async function atomicWriteBuffer(filePath: string, data: Buffer): Promise<void> {
   await fs.mkdir(dirname(filePath), { recursive: true })
-  const tmp = `${filePath}.${process.pid}.${Date.now()}.tmp`
-  await fs.writeFile(tmp, data)
-  await fs.rename(tmp, filePath)
+  const tmp = `${filePath}.${process.pid}.${Date.now()}.${randomBytes(4).toString('hex')}.tmp`
+  try {
+    await fs.writeFile(tmp, data)
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      try {
+        await fs.rename(tmp, filePath)
+        return
+      } catch (err: unknown) {
+        const code = (err as NodeJS.ErrnoException)?.code
+        if ((code === 'EPERM' || code === 'EBUSY') && attempt < 4) {
+          await new Promise((r) => setTimeout(r, 25 * attempt))
+          continue
+        }
+        throw err
+      }
+    }
+  } catch (err) {
+    await fs.unlink(tmp).catch(() => {})
+    throw err
+  }
 }
 
 /**
@@ -118,9 +136,15 @@ export class SecretsStore {
 
   async setKey(provider: AIProviderId, apiKey: string): Promise<void> {
     assertValidProvider(provider)
+    if (typeof apiKey !== 'string') {
+      throw new Error('API key must be a string')
+    }
     const trimmed = apiKey.trim()
     if (!trimmed) {
       throw new Error('API key cannot be empty')
+    }
+    if (trimmed.length > 4096) {
+      throw new Error('API key exceeds maximum length')
     }
     return this.enqueue(async () => {
       this.assertAvailable()
@@ -142,7 +166,8 @@ export class SecretsStore {
     assertValidProvider(provider)
     return this.enqueue(async () => {
       const map = await this.readMap()
-      return typeof map[provider] === 'string' && map[provider]!.length > 0
+      const value = map[provider]
+      return typeof value === 'string' && value.length > 0
     })
   }
 
@@ -173,13 +198,6 @@ export class SecretsStore {
     return this.enqueue(async () => {
       const map = await this.readMap()
       return map[REMOTE_PAIRING_SLOT] ?? null
-    })
-  }
-
-  async hasRemotePairingCode(): Promise<boolean> {
-    return this.enqueue(async () => {
-      const map = await this.readMap()
-      return typeof map[REMOTE_PAIRING_SLOT] === 'string' && map[REMOTE_PAIRING_SLOT]!.length > 0
     })
   }
 
@@ -230,10 +248,6 @@ export function getSecretKey(provider: AIProviderId): Promise<string | null> {
 
 export function setRemotePairingCode(pairingCode: string): Promise<void> {
   return getDefaultStore().setRemotePairingCode(pairingCode)
-}
-
-export function hasRemotePairingCode(): Promise<boolean> {
-  return getDefaultStore().hasRemotePairingCode()
 }
 
 export function deleteRemotePairingCode(): Promise<void> {

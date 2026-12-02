@@ -1,6 +1,7 @@
 import { app, BrowserWindow, screen, nativeImage, type Rectangle } from 'electron'
 import { join } from 'path'
 import { loadSettings, saveSettings } from './storage'
+import { isPlainObject } from './bridge-ingest'
 import { metrics } from './metrics'
 import { armVoiceLoopback } from './audio-loopback'
 import type { Settings, WindowApplyPayload, ContentIncomingPayload, ResizeEdge } from '../shared/types'
@@ -27,10 +28,15 @@ let windowContentProtected = true
 let windowGhostMode = false
 let manualMinimizeAllowed = false
 let manualMinimizeTimer: ReturnType<typeof setTimeout> | null = null
+let lockedRestoreTimer: ReturnType<typeof setTimeout> | null = null
 let ignoreMouseState = false
 let ghostConflictChecker: () => boolean = () => false
 let presetCycleIndex = -1
 let cleanupScreenListeners: (() => void) | null = null
+
+const VALID_RESIZE_EDGES: ReadonlySet<string> = new Set([
+  'n', 's', 'e', 'w', 'nw', 'ne', 'sw', 'se'
+])
 
 const CYCLE_PRESETS: Array<'Compact' | 'Wide' | 'Column' | 'Default'> = [
   'Compact',
@@ -241,10 +247,10 @@ function getValidBounds(
 
   if (saved) {
     const normalized: Rectangle = {
-      x: saved.x,
-      y: saved.y,
-      width: Math.max(MIN_WIN_WIDTH, saved.width),
-      height: Math.max(MIN_WIN_HEIGHT, saved.height)
+      x: Math.round(saved.x),
+      y: Math.round(saved.y),
+      width: Math.max(MIN_WIN_WIDTH, Math.round(saved.width)),
+      height: Math.max(MIN_WIN_HEIGHT, Math.round(saved.height))
     }
     if (hasDisplayOverlap(normalized, displays)) {
       return normalized
@@ -273,10 +279,19 @@ function persistCurrentBounds(): void {
   if (!mainWin || mainWin.isDestroyed()) return
   const currentBounds = mainWin.getNormalBounds()
   void loadSettings()
-    .then((s) => {
-      s.bounds = currentBounds
-      return saveSettings(s)
-    })
+    .then((s) => saveSettings({ ...s, bounds: currentBounds }))
+    .catch(() => { })
+}
+
+export async function flushBoundsNow(): Promise<void> {
+  if (boundsTimer) {
+    clearTimeout(boundsTimer)
+    boundsTimer = null
+  }
+  if (!mainWin || mainWin.isDestroyed()) return
+  const currentBounds = mainWin.getNormalBounds()
+  await loadSettings()
+    .then((s) => saveSettings({ ...s, bounds: currentBounds }))
     .catch(() => { })
 }
 
@@ -294,8 +309,8 @@ export function startHandleDrag(): void {
 export function moveHandleDrag(): void {
   if (!dragState || !mainWin || mainWin.isDestroyed()) return
   const cur = screen.getCursorScreenPoint()
-  const nx = dragState.mainBounds.x + (cur.x - dragState.cursor.x)
-  const ny = dragState.mainBounds.y + (cur.y - dragState.cursor.y)
+  const nx = Math.round(dragState.mainBounds.x + (cur.x - dragState.cursor.x))
+  const ny = Math.round(dragState.mainBounds.y + (cur.y - dragState.cursor.y))
   if (nx === dragState.lastX && ny === dragState.lastY) return
   dragState.lastX = nx
   dragState.lastY = ny
@@ -303,8 +318,8 @@ export function moveHandleDrag(): void {
   mainWin.setBounds({
     x: nx,
     y: ny,
-    width: dragState.mainBounds.width,
-    height: dragState.mainBounds.height
+    width: Math.round(dragState.mainBounds.width),
+    height: Math.round(dragState.mainBounds.height)
   })
 }
 
@@ -316,10 +331,10 @@ export function endHandleDrag(): void {
     const cur = mainWin.getBounds()
     if (cur.width !== saved.mainBounds.width || cur.height !== saved.mainBounds.height) {
       mainWin.setBounds({
-        x: cur.x,
-        y: cur.y,
-        width: saved.mainBounds.width,
-        height: saved.mainBounds.height
+        x: Math.round(cur.x),
+        y: Math.round(cur.y),
+        width: Math.round(saved.mainBounds.width),
+        height: Math.round(saved.mainBounds.height)
       })
     }
   }
@@ -327,6 +342,7 @@ export function endHandleDrag(): void {
 }
 
 export function startWindowResize(edge: ResizeEdge): void {
+  if (typeof edge !== 'string' || !VALID_RESIZE_EDGES.has(edge)) return
   if (!mainWin || mainWin.isDestroyed() || mainWin.isMaximized()) return
   const bounds = mainWin.getBounds()
   resizeState = {
@@ -343,27 +359,35 @@ export function moveWindowResize(): void {
   const dx = cur.x - resizeState.cursor.x
   const dy = cur.y - resizeState.cursor.y
   const orig = resizeState.bounds
+  const wa = screen.getDisplayMatching(orig).workArea
 
   let { x, y, width, height } = orig
 
   if (resizeState.edge.includes('e')) {
-    width = Math.max(MIN_WIN_WIDTH, orig.width + dx)
+    width = Math.max(MIN_WIN_WIDTH, Math.min(wa.width, orig.width + dx))
   }
   if (resizeState.edge.includes('s')) {
-    height = Math.max(MIN_WIN_HEIGHT, orig.height + dy)
+    height = Math.max(MIN_WIN_HEIGHT, Math.min(wa.height, orig.height + dy))
   }
   if (resizeState.edge.includes('w')) {
     const maxDx = orig.width - MIN_WIN_WIDTH
-    const clampedDx = Math.min(dx, maxDx)
+    const minDx = Math.min(0, wa.x - orig.x)
+    const clampedDx = Math.max(minDx, Math.min(dx, maxDx))
     x = orig.x + clampedDx
-    width = orig.width - clampedDx
+    width = Math.min(wa.width, orig.width - clampedDx)
   }
   if (resizeState.edge.includes('n')) {
     const maxDy = orig.height - MIN_WIN_HEIGHT
-    const clampedDy = Math.min(dy, maxDy)
+    const minDy = Math.min(0, wa.y - CARD_TOP_PAD_OFFSET - orig.y)
+    const clampedDy = Math.max(minDy, Math.min(dy, maxDy))
     y = orig.y + clampedDy
-    height = orig.height - clampedDy
+    height = Math.min(wa.height, orig.height - clampedDy)
   }
+
+  x = Math.round(x)
+  y = Math.round(y)
+  width = Math.round(width)
+  height = Math.round(height)
 
   const prev = resizeState.lastBounds
   if (x === prev.x && y === prev.y && width === prev.width && height === prev.height) return
@@ -386,13 +410,6 @@ export function setWindowIgnoreMouse(ignore: boolean): void {
     mainWin.setIgnoreMouseEvents(true, { forward: true })
   } else {
     mainWin.setIgnoreMouseEvents(false)
-  }
-}
-
-export function clearBoundsTimer(): void {
-  if (boundsTimer) {
-    clearTimeout(boundsTimer)
-    boundsTimer = null
   }
 }
 
@@ -565,7 +582,7 @@ export async function createReaderWindow(
     try {
       if (win.isDestroyed()) return
       const s = await loadSettings()
-      if (win.isDestroyed() || (typeof win.isFocused === 'function' && win.isFocused())) return
+      if (win.isDestroyed() || windowGhostMode || (typeof win.isFocused === 'function' && win.isFocused())) return
       if (s.locked || s.alwaysOnTop) {
         if (win.isVisible() && !win.isAlwaysOnTop()) {
           win.setAlwaysOnTop(true, 'screen-saver')
@@ -590,7 +607,9 @@ export async function createReaderWindow(
       return
     }
     if (!windowLocked) return
-    setTimeout(() => {
+    if (lockedRestoreTimer) clearTimeout(lockedRestoreTimer)
+    lockedRestoreTimer = setTimeout(() => {
+      lockedRestoreTimer = null
       if (win.isDestroyed() || !windowLocked) return
       reassertContentProtection(win, windowContentProtected)
       if (win.isMinimized()) {
@@ -621,6 +640,14 @@ export async function createReaderWindow(
   win.on('closed', () => {
     cleanupScreenListeners?.()
     cleanupScreenListeners = null
+    if (manualMinimizeTimer) {
+      clearTimeout(manualMinimizeTimer)
+      manualMinimizeTimer = null
+    }
+    if (lockedRestoreTimer) {
+      clearTimeout(lockedRestoreTimer)
+      lockedRestoreTimer = null
+    }
     dragState = null
     resizeState = null
     ignoreMouseState = false
@@ -693,9 +720,9 @@ export async function applyWindowSettings(
   win: BrowserWindow,
   payload: WindowApplyPayload
 ): Promise<void> {
-  if (win.isDestroyed()) return
+  if (win.isDestroyed() || !isPlainObject(payload)) return
 
-  if (payload.hidden !== undefined) {
+  if (typeof payload.hidden === 'boolean') {
     if (payload.hidden) {
       hideReaderWindow(win)
     } else {
@@ -704,7 +731,7 @@ export async function applyWindowSettings(
     return
   }
 
-  if (payload.minimize) {
+  if (payload.minimize === true) {
     if (windowContentProtected) {
       hideReaderWindow(win)
       return
@@ -723,12 +750,12 @@ export async function applyWindowSettings(
     return
   }
 
-  if (payload.ghostMode !== undefined) {
+  if (typeof payload.ghostMode === 'boolean') {
     setGhostMode(win, payload.ghostMode)
     return
   }
 
-  if (payload.toggleMaximize) {
+  if (payload.toggleMaximize === true) {
     if (win.isMaximized()) {
       win.unmaximize()
     } else {
@@ -737,7 +764,7 @@ export async function applyWindowSettings(
     return
   }
 
-  if (payload.captureDefaultBounds) {
+  if (payload.captureDefaultBounds === true) {
     const cur = win.getNormalBounds()
     const s = await loadSettings()
     const updated: Settings = { ...s, defaultBounds: cur }
@@ -749,7 +776,7 @@ export async function applyWindowSettings(
     return
   }
 
-  if (payload.snapTopCenter) {
+  if (payload.snapTopCenter === true) {
     const { settings: updated } = await snapToDefaultBounds(win, true)
     if (!win.isDestroyed()) {
       win.webContents.send(IPC.settingsUpdated, updated)
@@ -757,20 +784,24 @@ export async function applyWindowSettings(
     return
   }
 
-  if (payload.nudgeSize) {
+  if (
+    isPlainObject(payload.nudgeSize) &&
+    typeof payload.nudgeSize.dw === 'number' &&
+    Number.isFinite(payload.nudgeSize.dw) &&
+    typeof payload.nudgeSize.dh === 'number' &&
+    Number.isFinite(payload.nudgeSize.dh)
+  ) {
     const cur = win.getNormalBounds()
-    const target = applyWorkAreaClampedSize(
+    applyWorkAreaClampedSize(
       win,
       cur.width + payload.nudgeSize.dw,
       cur.height + payload.nudgeSize.dh
     )
-    const s = await loadSettings()
-    s.bounds = target
     scheduleBoundsPersist()
     return
   }
 
-  if (payload.cycleSizePreset) {
+  if (payload.cycleSizePreset === true) {
     const cur = win.getNormalBounds()
     const matched = CYCLE_PRESETS.findIndex((preset) => {
       if (preset === 'Default') return false
@@ -794,35 +825,34 @@ export async function applyWindowSettings(
     const dim = SIZE_PRESET_DIMS[nextPreset]
     const target = applyWorkAreaClampedSize(win, dim.width, dim.height)
     const s = await loadSettings()
-    s.bounds = target
-    await saveSettings(s)
+    await saveSettings({ ...s, bounds: target })
     if (!win.isDestroyed()) {
       win.webContents.send(IPC.toast, `Size: ${nextPreset}`)
     }
     return
   }
 
-  if (payload.close) {
+  if (payload.close === true) {
     win.close()
     return
   }
 
   // Opacity is rendered via CSS --win-opacity on .app-viewport inside the transparent BrowserWindow
 
-  if (payload.contentProtection !== undefined) {
+  if (typeof payload.contentProtection === 'boolean') {
     applyCaptureProtection(win, payload.contentProtection, true)
   }
 
-  if (payload.alwaysOnTop !== undefined) {
+  if (typeof payload.alwaysOnTop === 'boolean') {
     windowAlwaysOnTop = payload.alwaysOnTop
   }
 
-  if (payload.locked !== undefined) {
+  if (typeof payload.locked === 'boolean') {
     windowLocked = payload.locked
     win.setMinimizable(!payload.locked)
   }
 
-  if (payload.alwaysOnTop !== undefined || payload.locked !== undefined) {
+  if (typeof payload.alwaysOnTop === 'boolean' || typeof payload.locked === 'boolean') {
     if (windowAlwaysOnTop || windowLocked) {
       win.setAlwaysOnTop(true, 'screen-saver')
     } else {
@@ -830,11 +860,9 @@ export async function applyWindowSettings(
     }
   }
 
-  if (payload.sizePreset) {
-    const dim = SIZE_PRESET_DIMS[payload.sizePreset]
-    if (dim) {
-      applyWorkAreaClampedSize(win, dim.width, dim.height)
-      scheduleBoundsPersist()
-    }
+  if (typeof payload.sizePreset === 'string' && Object.hasOwn(SIZE_PRESET_DIMS, payload.sizePreset)) {
+    const dim = SIZE_PRESET_DIMS[payload.sizePreset as keyof typeof SIZE_PRESET_DIMS]
+    applyWorkAreaClampedSize(win, dim.width, dim.height)
+    scheduleBoundsPersist()
   }
 }

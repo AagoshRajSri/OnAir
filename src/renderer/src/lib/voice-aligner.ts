@@ -101,15 +101,16 @@ export function expandNumber(token: string): string {
     if (!Number.isFinite(n) || n > 999_999_999 || !Number.isInteger(n)) return token
     return expandIntInternal(n)
   }
-  // Decimals: "3.5" → "three point five"
-  const decMatch = /^(\d+)\.(\d+)$/.exec(token)
+  // Decimals: "3.5" or "1,000.5" → "one thousand point five"
+  const decMatch = /^(\d{1,3}(?:,\d{3})+|\d+)\.(\d+)$/.exec(token)
   if (decMatch) {
-    const intVal = Number(decMatch[1])
+    const intVal = Number(decMatch[1].replace(/,/g, ''))
     const intStr = intVal <= 999_999_999 ? expandIntInternal(intVal) : decMatch[1]
-    const fracStr = decMatch[2]
-      .split('')
-      .map((d) => expandIntInternal(Number(d)))
-      .join(' ')
+    let fracStr = ''
+    for (let i = 0; i < decMatch[2].length; i++) {
+      if (i > 0) fracStr += ' '
+      fracStr += expandIntInternal(Number(decMatch[2][i]))
+    }
     return intStr + ' point ' + fracStr
   }
   return token
@@ -233,22 +234,28 @@ export function expandAcronym(token: string): string {
 // Token normalization
 // ═══════════════════════════════════════════════════════════════════════════════
 
-export interface ScriptToken {
+interface ScriptToken {
   text: string
   sourceWordIndex: number
 }
 
-export interface TokenizeOptions {
+interface TokenizeOptions {
   /** Expand 2-5 letter ALL-CAPS tokens into spaced letters. True for script, false for ASR output. */
   expandAcronyms?: boolean
 }
 
 const EDGE_NON_ALNUM_RE = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu
 const EDGE_NON_ALNUM_KEEP_PCT_RE = /^[^\p{L}\p{N}]+|[^\p{L}\p{N}%]+$/gu
-const MD_INLINE_IMAGE_RE = /!\[[^\]]*\]\((?:[^()\s]+|\([^()\s]*\))+(?:\s+"[^"]*")?\)/g
-const MD_INLINE_LINK_RE = /\[([^\]]+)\]\(((?:[^()\s]+|\([^()\s]*\))+(?:\s+"[^"]*")?)\)/g
+const MD_INLINE_IMAGE_RE = /!\[[^\]]*\]\((?:[^()\s]|\([^()\s]*\))+(?:\s+"[^"]*")?\)/g
+const MD_INLINE_LINK_RE = /\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+(?:\s+"[^"]*")?)\)/g
 
 function normalizeSingleSegment(segment: string, expandAcronyms: boolean): string {
+  const pctCandidate = segment.replace(EDGE_NON_ALNUM_KEEP_PCT_RE, '')
+  if (/^\d+(?:\.\d+)?%$/.test(pctCandidate)) {
+    const pctExpanded = expandUnitCompound(pctCandidate)
+    if (pctExpanded !== pctCandidate) return pctExpanded
+  }
+
   const stripped = segment.replace(EDGE_NON_ALNUM_RE, '')
   if (!stripped) return ''
 
@@ -279,29 +286,27 @@ export function normalizeToken(raw: string, opts: TokenizeOptions = {}): string 
   if (!raw) return ''
   const expandAcronyms = opts.expandAcronyms ?? true
 
-  // Normalize curly apostrophes to straight apostrophe
-  const straight = raw.replace(/[\u2018\u2019]/g, "'")
+  // Normalize curly apostrophes and modifier-letter apostrophe to straight apostrophe
+  const straight = raw.replace(/[\u2018\u2019\u02BC]/g, "'")
 
-  // Preserve trailing '%' only for numeric percentages like "50%"
-  const pctCandidate = straight.replace(EDGE_NON_ALNUM_KEEP_PCT_RE, '')
-  if (/^\d+(?:\.\d+)?%$/.test(pctCandidate)) {
-    const pctExpanded = expandUnitCompound(pctCandidate)
-    if (pctExpanded !== pctCandidate) return pctExpanded
+  // Preserve trailing '%' only for numeric percentages like "50%" when not a compound range
+  if (!/[-/_–—\u2010\u2011\u2212]/.test(straight)) {
+    return normalizeSingleSegment(straight, expandAcronyms)
   }
 
-  const stripped = straight.replace(EDGE_NON_ALNUM_RE, '')
+  const stripped = straight.replace(EDGE_NON_ALNUM_KEEP_PCT_RE, '')
   if (!stripped) return ''
 
   // Split interior hyphen, slash, underscore, en-dash, em-dash compounds onto same sourceWordIndex
-  if (/[-/_–—]/.test(stripped)) {
-    const parts = stripped
-      .split(/[-/_–—]+/)
-      .map((part) => normalizeSingleSegment(part, expandAcronyms))
-      .filter(Boolean)
-    return parts.join(' ')
+  const parts = stripped.split(/[-/_–—\u2010\u2011\u2212]+/)
+  let out = ''
+  for (let i = 0; i < parts.length; i++) {
+    const norm = normalizeSingleSegment(parts[i], expandAcronyms)
+    if (norm) {
+      out = out ? out + ' ' + norm : norm
+    }
   }
-
-  return normalizeSingleSegment(stripped, expandAcronyms)
+  return out
 }
 
 /**
@@ -353,22 +358,32 @@ export function tokenizeText(text: string, opts: TokenizeOptions = {}): string[]
 // Fuzzy matching: Levenshtein + consonant-skeleton phonetic similarity
 // ═══════════════════════════════════════════════════════════════════════════════
 
-/** Standard Levenshtein edit distance (single-row rolling array). */
+let levScratch = new Uint16Array(64)
+
+/** Standard Levenshtein edit distance (single-row rolling scratch buffer). */
 export function levenshtein(a: string, b: string): number {
   if (a === b) return 0
   if (a.length === 0) return b.length
   if (b.length === 0) return a.length
-  const row = Array.from({ length: b.length + 1 }, (_, i) => i)
+  const bLen = b.length
+  if (levScratch.length <= bLen) {
+    levScratch = new Uint16Array(Math.max(64, bLen + 1))
+  }
+  const row = levScratch
+  for (let j = 0; j <= bLen; j++) {
+    row[j] = j
+  }
   for (let i = 1; i <= a.length; i++) {
     let prev = row[0]
     row[0] = i
-    for (let j = 1; j <= b.length; j++) {
+    const chA = a.charCodeAt(i - 1)
+    for (let j = 1; j <= bLen; j++) {
       const temp = row[j]
-      row[j] = a[i - 1] === b[j - 1] ? prev : 1 + Math.min(row[j], row[j - 1], prev)
+      row[j] = chA === b.charCodeAt(j - 1) ? prev : 1 + Math.min(row[j], row[j - 1], prev)
       prev = temp
     }
   }
-  return row[b.length]
+  return row[bLen]
 }
 
 /**
@@ -403,14 +418,14 @@ export function fuzzyScore(spoken: string, script: string): number {
 /** Minimum fuzzy score to count a spoken word as matching a script word. */
 export const FUZZY_MATCH_THRESHOLD = 0.72
 /** Similarity required for immediate 1-token partial advancement on [anchor+1, anchor+3]. */
-export const IMMEDIATE_TAIL_SIMILARITY = 0.85
+const IMMEDIATE_TAIL_SIMILARITY = 0.85
 
-export const WPS_WINDOW_MS = 6000
-export const MIN_WPS = 1.2
-export const MAX_WPS = 4.5
-export const COAST_CAP_MS = 450
+const WPS_WINDOW_MS = 6000
+const MIN_WPS = 1.2
+const MAX_WPS = 4.5
+const COAST_CAP_MS = 450
 
-export interface InterpolationResult {
+interface InterpolationResult {
   targetWordIndex: number
   coasting: boolean
   wps: number | null
@@ -429,18 +444,24 @@ function findWindowMatch(
   spokenToken: string,
   scriptTokens: readonly ScriptToken[],
   tokenAnchorIndex: number,
-  _lookbehind: number,
   lookahead: number
 ): BestMatch | null {
   if (tokenAnchorIndex >= scriptTokens.length) return null
   const start = Math.max(0, tokenAnchorIndex)
   const end = Math.min(scriptTokens.length - 1, tokenAnchorIndex + lookahead)
+  const spokenLen = spokenToken.length
 
   let bestScore = FUZZY_MATCH_THRESHOLD - 0.001 // just below threshold = no match
   let bestIdx = -1
 
   for (let i = start; i <= end; i++) {
-    const s = fuzzyScore(spokenToken, scriptTokens[i].text)
+    const cand = scriptTokens[i].text
+    const maxLen = Math.max(spokenLen, cand.length)
+    // Length bound: 0.7 * (1 - |la-lb|/maxLen) + 0.3 < 0.72 whenever |la-lb| > 0.4 * maxLen
+    if (maxLen > 0 && Math.abs(spokenLen - cand.length) > maxLen * 0.4) {
+      continue
+    }
+    const s = fuzzyScore(spokenToken, cand)
     if (s > bestScore) {
       bestScore = s
       bestIdx = i
@@ -454,10 +475,10 @@ function findWindowMatch(
 // VoiceAligner
 // ═══════════════════════════════════════════════════════════════════════════════
 
-export const MISS_RESYNC_THRESHOLD = 5
-export const WIDE_LOOKAHEAD_WORDS = 80
+const MISS_RESYNC_THRESHOLD = 5
+const WIDE_LOOKAHEAD_WORDS = 80
 
-export interface VoiceAlignerConfig {
+interface VoiceAlignerConfig {
   /**
    * Words ahead of anchor to search.
    * Larger = more tolerant of fast reading; too large may cause wild jumps.
@@ -528,7 +549,6 @@ export class VoiceAligner {
   private readonly lookahead: number
   private readonly wideLookahead: number
   private readonly missResyncThreshold: number
-  private readonly lookbehind: number
   private acousticMode: 'auto' | 'earphones' | 'speakers'
   private loopbackActive: boolean
   private minHitsOverride: number | undefined
@@ -557,7 +577,6 @@ export class VoiceAligner {
     this.lookahead = config.lookaheadWords ?? 16
     this.wideLookahead = config.wideLookaheadWords ?? WIDE_LOOKAHEAD_WORDS
     this.missResyncThreshold = config.missResyncThreshold ?? MISS_RESYNC_THRESHOLD
-    this.lookbehind = config.lookbehindWords ?? 2
     this.acousticMode = config.acousticMode ?? 'auto'
     this.loopbackActive = config.loopbackActive ?? false
     this.minHitsOverride = config.minHitsToAdvance
@@ -711,14 +730,18 @@ export class VoiceAligner {
     const clamped = Math.max(0, Math.min(maxSourceIdx, Math.round(wordIndex)))
     this.anchorWordIndex = clamped
 
-    let tokIdx = 0
-    while (
-      tokIdx < this.scriptTokens.length &&
-      this.scriptTokens[tokIdx].sourceWordIndex < clamped
-    ) {
-      tokIdx++
+    // Lower-bound binary search over monotonic sourceWordIndex
+    let lo = 0
+    let hi = this.scriptTokens.length
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      if (this.scriptTokens[mid].sourceWordIndex < clamped) {
+        lo = mid + 1
+      } else {
+        hi = mid
+      }
     }
-    this.tokenAnchorIndex = Math.min(tokIdx, Math.max(0, this.scriptTokens.length - 1))
+    this.tokenAnchorIndex = Math.min(lo, Math.max(0, this.scriptTokens.length - 1))
     this.consecutiveMisses = 0
     this.advanceHistory = []
     this.lastConfirmedAdvanceMs = null
@@ -887,7 +910,6 @@ export class VoiceAligner {
         token,
         this.scriptTokens,
         this.tokenAnchorIndex,
-        this.lookbehind,
         this.lookahead
       )
       let isWideMatch = false
@@ -907,7 +929,6 @@ export class VoiceAligner {
             token,
             this.scriptTokens,
             this.tokenAnchorIndex,
-            0,
             this.wideLookahead
           )
           isWideMatch = match !== null
@@ -1044,7 +1065,7 @@ export class VoiceAligner {
   }
 }
 
-export type VoiceScriptUpdatePlan =
+type VoiceScriptUpdatePlan =
   | { type: 'noop'; nextPrevText: string }
   | { type: 'set'; scriptText: string; nextPrevText: string }
   | { type: 'append'; additionalText: string; nextPrevText: string }
@@ -1064,9 +1085,12 @@ export function computeVoiceScriptUpdate(
   }
   if (isStreaming && nextText.startsWith(prevText)) {
     let safeEnd = nextText.length
-    if (!/\s$/.test(nextText)) {
-      const tailMatch = /\s\S+$/.exec(nextText)
-      safeEnd = tailMatch ? tailMatch.index + 1 : prevText.length
+    if (safeEnd > 0 && !/\s/.test(nextText[safeEnd - 1])) {
+      let i = safeEnd - 1
+      while (i >= prevText.length && !/\s/.test(nextText[i])) {
+        i--
+      }
+      safeEnd = i >= prevText.length ? i + 1 : prevText.length
     }
     if (safeEnd <= prevText.length) {
       return { type: 'noop', nextPrevText: prevText }

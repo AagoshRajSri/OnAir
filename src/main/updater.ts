@@ -95,25 +95,36 @@ export function initUpdater(): void {
   })
 }
 
+let checkInFlight: Promise<UpdateStatus> | null = null
+let downloadInFlight: Promise<UpdateStatus> | null = null
+
 export async function checkForUpdates(): Promise<UpdateStatus> {
   initUpdater()
   if (!app.isPackaged) {
     return getUpdateStatus()
   }
-  try {
-    emitStatus({
-      state: 'checking',
-      currentVersion: app.getVersion()
-    })
-    await autoUpdater.checkForUpdates()
-  } catch (err) {
-    emitStatus({
-      state: 'error',
-      currentVersion: app.getVersion(),
-      error: (err as Error)?.message || 'Update check failed'
-    })
-  }
-  return getUpdateStatus()
+  if (checkInFlight) return checkInFlight
+  checkInFlight = (async () => {
+    try {
+      emitStatus({
+        state: 'checking',
+        currentVersion: app.getVersion()
+      })
+      await autoUpdater.checkForUpdates()
+    } catch (err) {
+      if (currentStatus.state !== 'error') {
+        emitStatus({
+          state: 'error',
+          currentVersion: app.getVersion(),
+          error: (err as Error)?.message || 'Update check failed'
+        })
+      }
+    } finally {
+      checkInFlight = null
+    }
+    return getUpdateStatus()
+  })()
+  return checkInFlight
 }
 
 export async function downloadUpdate(): Promise<UpdateStatus> {
@@ -121,23 +132,31 @@ export async function downloadUpdate(): Promise<UpdateStatus> {
   if (!app.isPackaged) {
     return getUpdateStatus()
   }
-  try {
-    emitStatus({
-      state: 'downloading',
-      currentVersion: app.getVersion(),
-      version: currentStatus.version,
-      percent: 0
-    })
-    await autoUpdater.downloadUpdate()
-  } catch (err) {
-    emitStatus({
-      state: 'error',
-      currentVersion: app.getVersion(),
-      version: currentStatus.version,
-      error: (err as Error)?.message || 'Failed to download update'
-    })
-  }
-  return getUpdateStatus()
+  if (downloadInFlight) return downloadInFlight
+  downloadInFlight = (async () => {
+    try {
+      emitStatus({
+        state: 'downloading',
+        currentVersion: app.getVersion(),
+        version: currentStatus.version,
+        percent: 0
+      })
+      await autoUpdater.downloadUpdate()
+    } catch (err) {
+      if (currentStatus.state !== 'error') {
+        emitStatus({
+          state: 'error',
+          currentVersion: app.getVersion(),
+          version: currentStatus.version,
+          error: (err as Error)?.message || 'Failed to download update'
+        })
+      }
+    } finally {
+      downloadInFlight = null
+    }
+    return getUpdateStatus()
+  })()
+  return downloadInFlight
 }
 
 export function installUpdate(): void {

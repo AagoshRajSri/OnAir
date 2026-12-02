@@ -221,7 +221,13 @@ export default function App(): ReactElement {
   const appShellRef = useRef<HTMLDivElement | null>(null)
   const tabBarRef = useRef<HTMLDivElement | null>(null)
   const hoverLeaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const editTextareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const settingsRef = useRef<Settings>(settings)
+  settingsRef.current = settings
+  const previousSessionIdRef = useRef<string | null>(previousSessionId)
+  previousSessionIdRef.current = previousSessionId
+  const showSettingsRef = useRef<boolean>(showSettings)
+  showSettingsRef.current = showSettings
+  const voiceLastHeardRef = useRef<string>('')
   const voiceSyncSessionRef = useRef<VoiceSyncSession | null>(null)
   const prevTextForVoiceRef = useRef<string>('')
   const prevTabIdForVoiceRef = useRef<string | null>(null)
@@ -383,7 +389,27 @@ export default function App(): ReactElement {
   }, [activeTabId, tabs.length])
 
   useEffect(() => {
-    return () => flushPendingEditSave()
+    if (showSettings) {
+      setVoiceLastHeard(voiceLastHeardRef.current)
+    }
+  }, [showSettings])
+
+  useEffect(() => {
+    return () => {
+      flushPendingEditSave()
+      if (toastTimer.current) {
+        clearTimeout(toastTimer.current)
+        toastTimer.current = null
+      }
+      if (sentenceSaveTimer.current) {
+        clearTimeout(sentenceSaveTimer.current)
+        sentenceSaveTimer.current = null
+      }
+      if (bridgeSaveTimer.current) {
+        clearTimeout(bridgeSaveTimer.current)
+        bridgeSaveTimer.current = null
+      }
+    }
   }, [flushPendingEditSave])
 
   const showToast = useCallback((msg: string) => {
@@ -480,8 +506,12 @@ export default function App(): ReactElement {
         ) {
           return
         }
-        const sentenceCount = splitSentences(payload.text).length
-        const clampedIndex = clampSentenceIndex(existingBridgeSession.sentenceIndex, sentenceCount)
+        const clampedIndex = pageModeRef.current
+          ? clampSentenceIndex(
+              existingBridgeSession.sentenceIndex,
+              splitSentences(payload.text).length
+            )
+          : existingBridgeSession.sentenceIndex
         const updatedSession: Session = {
           ...existingBridgeSession,
           title: payload.fileName ? payload.fileName.slice(0, 40) : makeTitle(payload.text),
@@ -635,8 +665,9 @@ export default function App(): ReactElement {
     (session: Session) => {
       flushPendingEditSave()
       editSnapshotRef.current = null
-      if (activeTabId && activeTabId !== session.id) {
-        setPreviousSessionId(activeTabId)
+      const currentActive = activeTabIdRef.current
+      if (currentActive && currentActive !== session.id) {
+        setPreviousSessionId(currentActive)
       }
       setTabs((prev) => {
         const exists = prev.some((t) => t.id === session.id)
@@ -648,26 +679,27 @@ export default function App(): ReactElement {
       setActiveTabId(session.id)
       setIsEditing(false)
     },
-    [activeTabId, flushPendingEditSave]
+    [flushPendingEditSave]
   )
 
   const handleBack = useCallback(async (): Promise<void> => {
-    if (!previousSessionId) {
+    const prevId = previousSessionIdRef.current
+    if (!prevId) {
       showToast('No previous text.')
       return
     }
-    const existingTab = tabs.find((t) => t.id === previousSessionId)
+    const existingTab = tabsRef.current.find((t) => t.id === prevId)
     if (existingTab) {
       openSessionInTabs(existingTab)
       return
     }
-    const session = await window.api.sessionLoad(previousSessionId)
+    const session = await window.api.sessionLoad(prevId)
     if (!session) {
       showToast('No previous text.')
       return
     }
     openSessionInTabs(session)
-  }, [previousSessionId, tabs, openSessionInTabs, showToast])
+  }, [openSessionInTabs, showToast])
 
   const handleSettingsChange = useCallback(async (patch: Partial<Settings>): Promise<void> => {
     setSettings((prev) => {
@@ -754,6 +786,7 @@ export default function App(): ReactElement {
       }
       setVoiceSyncState('idle')
       setVoiceLastHeard('')
+      voiceLastHeardRef.current = ''
       voiceScrollDriverRef.current?.(null)
       return
     }
@@ -772,6 +805,7 @@ export default function App(): ReactElement {
     setVoiceAnchorWordIndex(0)
     voiceScrollDriverRef.current?.(0)
     setVoiceLastHeard('')
+    voiceLastHeardRef.current = ''
     setVoiceSyncState('listening')
 
     void voiceStopQueueRef.current
@@ -797,7 +831,11 @@ export default function App(): ReactElement {
             }
           },
           onPartial: (partialText) => {
-            if (!cancelled) setVoiceLastHeard(partialText)
+            if (cancelled) return
+            voiceLastHeardRef.current = partialText
+            if (showSettingsRef.current) {
+              setVoiceLastHeard(partialText)
+            }
           },
           onLevels: (_mic, _loop, gateOpen) => {
             if (cancelled) return
@@ -996,10 +1034,10 @@ export default function App(): ReactElement {
           handleCycleMode()
           break
         case 'fontUp':
-          handleSettingsChange({ fontSize: Math.min(200, settings.fontSize + 2) })
+          handleSettingsChange({ fontSize: Math.min(200, settingsRef.current.fontSize + 2) })
           break
         case 'fontDown':
-          handleSettingsChange({ fontSize: Math.max(8, settings.fontSize - 2) })
+          handleSettingsChange({ fontSize: Math.max(8, settingsRef.current.fontSize - 2) })
           break
         case 'nextSentence':
           if (pageModeRef.current) {
@@ -1029,7 +1067,6 @@ export default function App(): ReactElement {
       }
     },
     [
-      settings.fontSize,
       handleToggleLock,
       handleSettingsChange,
       handleBack,
@@ -1039,7 +1076,12 @@ export default function App(): ReactElement {
     ]
   )
 
-  // Register push listeners (frame-coalesce mid-stream chunks for smooth 60 FPS rendering)
+  const handleNewContentRef = useRef(handleNewContent)
+  handleNewContentRef.current = handleNewContent
+  const handleCommandRef = useRef(handleCommand)
+  handleCommandRef.current = handleCommand
+
+  // Register push listeners once on mount (frame-coalesce mid-stream chunks for smooth 60 FPS rendering)
   useEffect(() => {
     if (!window.api) return
     const pendingBridgeChunks = pendingBridgeChunksRef.current
@@ -1050,7 +1092,7 @@ export default function App(): ReactElement {
       const queued = Array.from(pendingBridgeChunks.values())
       pendingBridgeChunks.clear()
       for (const item of queued) {
-        handleNewContent(item)
+        handleNewContentRef.current(item)
       }
     }
 
@@ -1061,12 +1103,14 @@ export default function App(): ReactElement {
 
       const nextTabs = tabsRef.current.map((t) => {
         if (t.id !== active.sessionId) return t
-        const sentenceCount = splitSentences(payload.text).length
+        const sentenceIndex = pageModeRef.current
+          ? clampSentenceIndex(t.sentenceIndex, splitSentences(payload.text).length)
+          : t.sentenceIndex
         return {
           ...t,
           title: makeTitle(payload.text) || t.title,
           text: payload.text,
-          sentenceIndex: clampSentenceIndex(t.sentenceIndex, sentenceCount),
+          sentenceIndex,
           updatedAt: Date.now()
         }
       })
@@ -1088,24 +1132,25 @@ export default function App(): ReactElement {
     }
 
     const unContent = window.api.onContentIncoming((payload) => {
+      const bridgeId = payload.bridgeId
       const isContinuationChunk = Boolean(
         payload.final === false &&
-          payload.bridgeId &&
-          tabsRef.current.some((t) => t.bridgeMessageId === payload.bridgeId)
+          bridgeId &&
+          tabsRef.current.some((t) => t.bridgeMessageId === bridgeId)
       )
-      if (!isContinuationChunk) {
-        if (payload.bridgeId) {
-          pendingBridgeChunksRef.current.delete(payload.bridgeId)
+      if (!isContinuationChunk || !bridgeId) {
+        if (bridgeId) {
+          pendingBridgeChunksRef.current.delete(bridgeId)
         }
-        handleNewContent(payload)
+        handleNewContentRef.current(payload)
         return
       }
-      pendingBridgeChunksRef.current.set(payload.bridgeId!, payload)
+      pendingBridgeChunksRef.current.set(bridgeId, payload)
       if (bridgeChunkRafRef.current === null) {
         bridgeChunkRafRef.current = requestAnimationFrame(flushPendingBridgeChunks)
       }
     })
-    const unCommand = window.api.onCommand(handleCommand)
+    const unCommand = window.api.onCommand((cmd) => handleCommandRef.current(cmd))
     const unToast = window.api.onToast((msg) => showToast(msg))
     const unSettings = window.api.onSettingsUpdated((updated) => {
       setSettings(updated)
@@ -1150,12 +1195,14 @@ export default function App(): ReactElement {
         let finalized: Session | null = null
         const nextTabs = tabsRef.current.map((t) => {
           if (t.id !== active.sessionId) return t
-          const sentenceCount = splitSentences(payload.text).length
+          const sentenceIndex = pageModeRef.current
+            ? clampSentenceIndex(t.sentenceIndex, splitSentences(payload.text).length)
+            : t.sentenceIndex
           finalized = {
             ...t,
             title: makeTitle(payload.text),
             text: payload.text,
-            sentenceIndex: clampSentenceIndex(t.sentenceIndex, sentenceCount),
+            sentenceIndex,
             updatedAt: Date.now()
           }
           return finalized
@@ -1252,7 +1299,7 @@ export default function App(): ReactElement {
       unMaximize()
       unGhost()
     }
-  }, [handleNewContent, handleCommand, showToast, setIgnoreMouse, hideDomTooltip])
+  }, [showToast, setIgnoreMouse, hideDomTooltip])
 
   const enterEditMode = useCallback((): void => {
     const active = tabsRef.current.find((t) => t.id === activeTabIdRef.current)
@@ -1418,20 +1465,24 @@ export default function App(): ReactElement {
   // Save session 500ms after sentenceIndex last changed (§7.4)
   const handleSentenceChange = useCallback(
     (index: number): void => {
-      if (!currentSession) return
-      const updated = { ...currentSession, sentenceIndex: index, updatedAt: Date.now() }
-      setTabs((prev) => prev.map((t) => (t.id === updated.id ? updated : t)))
+      const current = tabsRef.current.find((t) => t.id === activeTabIdRef.current)
+      if (!current) return
+      const updated = { ...current, sentenceIndex: index, updatedAt: Date.now() }
+      const nextTabs = tabsRef.current.map((t) => (t.id === updated.id ? updated : t))
+      tabsRef.current = nextTabs
+      setTabs(nextTabs)
 
-      if (updated.source === 'clipboard-watch' && !settings.saveWatchedToHistory) {
+      if (updated.source === 'clipboard-watch' && !saveWatchedRef.current) {
         return
       }
 
       if (sentenceSaveTimer.current) clearTimeout(sentenceSaveTimer.current)
       sentenceSaveTimer.current = setTimeout(() => {
-        window.api.sessionSave(updated)
+        sentenceSaveTimer.current = null
+        void window.api.sessionSave(updated)
       }, 500)
     },
-    [currentSession, settings.saveWatchedToHistory]
+    []
   )
 
   const handleCloseTab = useCallback(
@@ -1767,7 +1818,6 @@ export default function App(): ReactElement {
             </div>
             <textarea
               key={currentSession?.id ?? 'new'}
-              ref={editTextareaRef}
               className="edit-textarea"
               autoComplete="off"
               spellCheck={false}

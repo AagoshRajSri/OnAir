@@ -14,26 +14,41 @@ export function isVoiceLoopbackArmed(): boolean {
 export function armVoiceLoopback(armed: boolean): boolean {
   if (!armed) {
     loopbackArmed = false
-    session.defaultSession.setDisplayMediaRequestHandler(null)
+    try {
+      session.defaultSession.setDisplayMediaRequestHandler(null)
+    } catch {
+      /* ignore during app shutdown */
+    }
     return false
   }
 
   loopbackArmed = true
-  session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
-    try {
-      const sources = await desktopCapturer.getSources({
-        types: ['screen'],
-        thumbnailSize: { width: 0, height: 0 }
-      })
-      if (!sources || sources.length === 0) {
+  try {
+    session.defaultSession.setDisplayMediaRequestHandler(async (_request, callback) => {
+      if (!loopbackArmed) {
         callback({})
         return
       }
-      callback({ video: sources[0], audio: 'loopback' })
-    } catch {
-      callback({})
-    }
-  })
+      try {
+        const sources = await desktopCapturer.getSources({
+          types: ['screen'],
+          thumbnailSize: { width: 0, height: 0 }
+        })
+        if (!loopbackArmed || !sources || sources.length === 0) {
+          callback({})
+          return
+        }
+        callback({ video: sources[0], audio: 'loopback' })
+      } catch (err) {
+        console.warn('[OnAir] Loopback desktopCapturer failed:', err)
+        callback({})
+      }
+    })
+  } catch (err) {
+    loopbackArmed = false
+    console.warn('[OnAir] Failed to arm loopback handler:', err)
+    return false
+  }
 
   return true
 }

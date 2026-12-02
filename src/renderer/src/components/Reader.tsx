@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -47,12 +48,12 @@ function BionicText({ text, strength }: { text: string; strength: number }): Rea
     <>
       {segments.map((seg, idx) =>
         seg.isWord ? (
-          <span key={idx}>
+          <Fragment key={idx}>
             <strong className="bionic-bold">{seg.bold}</strong>
-            <span className="bionic-rest">{seg.rest}</span>
-          </span>
+            {seg.rest}
+          </Fragment>
         ) : (
-          <span key={idx}>{seg.text}</span>
+          seg.text
         )
       )}
     </>
@@ -168,7 +169,8 @@ export default function Reader({
         container,
         contentEl,
         scrollTop,
-        wordSpansRef.current
+        wordSpansRef.current,
+        settings.mirrorY
       )
       onVoiceReanchorRef.current?.(nearest)
     })
@@ -178,14 +180,15 @@ export default function Reader({
         container,
         contentEl,
         voiceAnchorWordIndexRef.current,
-        wordSpansRef.current
+        wordSpansRef.current,
+        settings.mirrorY
       )
       scroller.setVoiceTargetScrollTop(target)
     }
     return () => {
       scroller.stopVoice()
     }
-  }, [voiceSyncEnabled, settings.pageMode, settings.readingMode, hasText])
+  }, [voiceSyncEnabled, settings.pageMode, settings.readingMode, settings.mirrorY, hasText])
 
   // Imperative 30 Hz scroll target setter: updates AutoScroller without triggering React re-renders
   useEffect(() => {
@@ -206,34 +209,51 @@ export default function Reader({
         container,
         contentEl,
         targetWordIdx,
-        wordSpansRef.current
+        wordSpansRef.current,
+        settings.mirrorY
       )
       scrollerRef.current.setVoiceTargetScrollTop(target)
     }
     return () => {
       voiceScrollDriverRef.current = null
     }
-  }, [voiceScrollDriverRef, voiceSyncEnabled, settings.pageMode, settings.readingMode])
+  }, [voiceScrollDriverRef, voiceSyncEnabled, settings.pageMode, settings.readingMode, settings.mirrorY])
 
+  // Highlight active word + read-trail ONLY when text/mode/word-anchor changes (skip color/theme/optics churn)
   useLayoutEffect(() => {
     if (!voiceSyncEnabled || settings.pageMode || settings.readingMode === 'rsvp') {
       clearVoiceWordHighlight()
       return
     }
-    const container = containerRef.current
     const contentEl = contentRef.current
-    if (!container || !contentEl) {
+    if (!contentEl) {
       clearVoiceWordHighlight()
       return
     }
-    const spans = wordSpansRef.current
-    highlightVoiceWord(contentEl, voiceAnchorWordIndex, spans)
+    highlightVoiceWord(contentEl, voiceAnchorWordIndex, wordSpansRef.current)
+  }, [
+    voiceSyncEnabled,
+    settings.pageMode,
+    settings.readingMode,
+    settings.bionicStrength,
+    voiceAnchorWordIndex,
+    displayText,
+    scrollSessionKey
+  ])
+
+  // Resolve target scrollTop when layout metrics or anchor word change (skip theme/color-only changes)
+  useLayoutEffect(() => {
+    if (!voiceSyncEnabled || settings.pageMode || settings.readingMode === 'rsvp') return
+    const container = containerRef.current
+    const contentEl = contentRef.current
+    if (!container || !contentEl) return
 
     const target = resolveTargetScrollTop(
       container,
       contentEl,
       voiceAnchorWordIndex,
-      spans
+      wordSpansRef.current,
+      settings.mirrorY
     )
     scrollerRef.current.setVoiceTargetScrollTop(target)
   }, [
@@ -250,9 +270,7 @@ export default function Reader({
     settings.padding,
     settings.maxContentWidth,
     settings.responsiveScale,
-    settings.theme,
-    settings.bgColor,
-    settings.textColor,
+    settings.mirrorY,
     stageSize.width,
     stageSize.height,
     voiceAnchorWordIndex,
@@ -548,9 +566,12 @@ export default function Reader({
     }
   }, [settings.autoScrollSpeed, settings.autoScrollLoop, settings.pauseScrollOnHover, isStreaming])
 
+  const onScrollingChangeRef = useRef(onScrollingChange)
+  onScrollingChangeRef.current = onScrollingChange
+
   useEffect(() => {
-    onScrollingChange?.(settings.readingMode === 'rsvp' ? false : scrolling)
-  }, [scrolling, settings.readingMode, onScrollingChange])
+    onScrollingChangeRef.current?.(settings.readingMode === 'rsvp' ? false : scrolling)
+  }, [scrolling, settings.readingMode])
 
   // Cleanup autoscroller RAF, highlights, and timers on unmount
   useEffect(() => {
@@ -562,9 +583,9 @@ export default function Reader({
       }
       clearVoiceWordHighlight()
       scroller.stop()
-      onScrollingChange?.(false)
+      onScrollingChangeRef.current?.(false)
     }
-  }, [onScrollingChange])
+  }, [])
 
   // Stop scrolling automatically if switched to RSVP, Page mode, or cleared text
   useEffect(() => {
@@ -789,7 +810,7 @@ export default function Reader({
           </div>
         </div>
         {showEmptyNav && (
-          <div className={`reader-nav-bar${compactMode ? ' compact-nav-overlay' : ''}`}>
+          <div className="reader-nav-bar">
             <div className="reader-nav-left">
               <button
                 type="button"
@@ -894,7 +915,7 @@ export default function Reader({
           }}
           style={{ flex: 1, minHeight: 0, outline: 'none' }}
         >
-          <div className="reader-content" ref={contentRef}>
+          <div className={`reader-content${isBionic ? ' bionic-mode' : ''}`} ref={contentRef}>
             {settings.pageMode ? (
               <span data-i={clampedIndex}>
                 {isBionic ? (
@@ -917,7 +938,7 @@ export default function Reader({
       </div>
 
       {showNavBar && (
-        <div className={`reader-nav-bar${compactMode ? ' compact-nav-overlay' : ''}`}>
+        <div className="reader-nav-bar">
           <div className="reader-progress-track" aria-hidden="true">
             <div
               ref={progressFillRef}

@@ -231,7 +231,7 @@ interface SettingsPanelProps {
   onDeleteSession: (id: string) => void
   onClearSessions: () => void
   showToast: (msg: string) => void
-  voiceSyncState?: 'idle' | 'listening' | 'gated' | 'paused'
+  voiceSyncState?: 'idle' | 'listening' | 'gated'
   voiceLastHeard?: string
 }
 
@@ -293,9 +293,15 @@ export default function SettingsPanel({
   voiceBenchmarkRef.current = settings.voiceHighAccuracyBenchmark
   const benchmarkRunningRef = useRef(benchmarkRunning)
   benchmarkRunningRef.current = benchmarkRunning
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
   const isCustomFont = !FONT_OPTIONS.includes(settings.fontFamily)
-  const recordingRef = useRef(recordingId)
-  recordingRef.current = recordingId
 
   useEffect(() => {
     setPortDraft(String(settings.bridgePort))
@@ -356,7 +362,7 @@ export default function SettingsPanel({
     setLoadingModels(true)
     try {
       const models = await window.api.aiListModels(targetProvider, settings.ollamaUrl)
-      if (reqSeq !== modelFetchSeqRef.current) return
+      if (!mountedRef.current || reqSeq !== modelFetchSeqRef.current) return
       setAvailableModels(models)
       if (!quiet) {
         showToast(models.length > 0 ? `Loaded ${models.length} models.` : 'No models returned.')
@@ -368,13 +374,13 @@ export default function SettingsPanel({
         onChange({ aiModel: preferred })
       }
     } catch (err: unknown) {
-      if (reqSeq !== modelFetchSeqRef.current) return
+      if (!mountedRef.current || reqSeq !== modelFetchSeqRef.current) return
       setAvailableModels([])
       if (!quiet) {
-        showToast((err as Error).message || 'Could not load models.')
+        showToast(err instanceof Error && err.message ? err.message : 'Could not load models.')
       }
     } finally {
-      if (reqSeq === modelFetchSeqRef.current) {
+      if (mountedRef.current && reqSeq === modelFetchSeqRef.current) {
         setLoadingModels(false)
       }
     }
@@ -393,6 +399,7 @@ export default function SettingsPanel({
     if (!navigator.mediaDevices?.enumerateDevices) return
     try {
       const all = await navigator.mediaDevices.enumerateDevices()
+      if (!mountedRef.current) return
       setAudioDevices({
         inputs: all.filter((d) => d.kind === 'audioinput'),
         outputs: all.filter((d) => d.kind === 'audiooutput')
@@ -424,6 +431,7 @@ export default function SettingsPanel({
     setBenchmarkError(null)
     try {
       const result = await ctrl.run({ tier: 'high-accuracy' })
+      if (!mountedRef.current) return
       onChange({ voiceHighAccuracyBenchmark: result })
       if (!result.passed) {
         showToast(
@@ -435,6 +443,7 @@ export default function SettingsPanel({
         )
       }
     } catch (err) {
+      if (!mountedRef.current) return
       const msg = err instanceof Error ? err.message : 'Speed test failed'
       if (msg !== 'Speed test cancelled') {
         setBenchmarkError(msg)
@@ -444,7 +453,9 @@ export default function SettingsPanel({
       if (benchmarkControllerRef.current === ctrl) {
         benchmarkControllerRef.current = null
       }
-      setBenchmarkRunning(false)
+      if (mountedRef.current) {
+        setBenchmarkRunning(false)
+      }
     }
   }
 
@@ -553,12 +564,14 @@ export default function SettingsPanel({
     if (!trimmed || settings.aiProvider === 'ollama') return
     try {
       await window.api.secretsSetKey(settings.aiProvider, trimmed)
+      if (!mountedRef.current) return
       setApiKeyDraft('')
       setHasKeyMap((prev) => ({ ...prev, [settings.aiProvider]: true }))
       showToast(`${settings.aiProvider} API key saved (encrypted).`)
       void handleFetchModels(true)
     } catch (err: unknown) {
-      showToast((err as Error).message || 'Failed to save encrypted API key.')
+      if (!mountedRef.current) return
+      showToast(err instanceof Error && err.message ? err.message : 'Failed to save encrypted API key.')
     }
   }
 
@@ -929,12 +942,7 @@ export default function SettingsPanel({
 
       <p className="sp-section-title">Startup, Tabs &amp; Clipboard</p>
       <Row label="Open last pasted item on startup" hint="Checked: reopens your last script when OnAir opens. Unchecked: starts with a new tab.">
-        <input
-          type="checkbox"
-          className="sp-checkbox"
-          checked={settings.openLastSessionOnStartup}
-          onChange={(e) => onChange({ openLastSessionOnStartup: e.target.checked })}
-        />
+        <Toggle checked={settings.openLastSessionOnStartup} onChange={(v) => onChange({ openLastSessionOnStartup: v })} />
       </Row>
       <Row label="Open imports in new tab" hint="When off, pasted or opened files replace the active tab.">
         <Toggle checked={settings.openInNewTab} onChange={(v) => onChange({ openInNewTab: v })} />
@@ -1072,36 +1080,40 @@ export default function SettingsPanel({
             )}
           </div>
         </div>
-        {settings.defaultBounds && (
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6 }}>
-            {(['width', 'height', 'x', 'y'] as const).map((field) => (
-              <label key={field} style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 10, color: 'var(--ui-text-dim)' }}>
-                <span style={{ textTransform: 'uppercase', width: 10 }}>{field[0]}</span>
-                <input
-                  type="number"
-                  className="sp-input"
-                  autoComplete="off"
-                  style={{ width: '100%', minWidth: 0, padding: '2px 5px', fontSize: 10.5 }}
-                  value={settings.defaultBounds![field]}
-                  min={field === 'width' ? 180 : field === 'height' ? 110 : undefined}
-                  onChange={(e) => {
-                    const num = Number(e.target.value)
-                    if (!Number.isFinite(num) || !settings.defaultBounds) return
-                    const clamped =
-                      field === 'width'
-                        ? Math.max(180, Math.min(3840, Math.round(num)))
-                        : field === 'height'
-                          ? Math.max(110, Math.min(2160, Math.round(num)))
-                          : Math.round(num)
-                    onChange({
-                      defaultBounds: { ...settings.defaultBounds, [field]: clamped }
-                    })
-                  }}
-                />
-              </label>
-            ))}
-          </div>
-        )}
+        {(() => {
+          const bounds = settings.defaultBounds
+          if (!bounds) return null
+          return (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6 }}>
+              {(['width', 'height', 'x', 'y'] as const).map((field) => (
+                <label key={field} style={{ display: 'flex', alignItems: 'center', gap: 4, fontSize: 10, color: 'var(--ui-text-dim)' }}>
+                  <span style={{ textTransform: 'uppercase', width: 10 }}>{field[0]}</span>
+                  <input
+                    type="number"
+                    className="sp-input"
+                    autoComplete="off"
+                    style={{ width: '100%', minWidth: 0, padding: '2px 5px', fontSize: 10.5 }}
+                    value={bounds[field]}
+                    min={field === 'width' ? 180 : field === 'height' ? 110 : undefined}
+                    onChange={(e) => {
+                      const num = Number(e.target.value)
+                      if (!Number.isFinite(num)) return
+                      const clamped =
+                        field === 'width'
+                          ? Math.max(180, Math.min(3840, Math.round(num)))
+                          : field === 'height'
+                            ? Math.max(110, Math.min(2160, Math.round(num)))
+                            : Math.round(num)
+                      onChange({
+                        defaultBounds: { ...bounds, [field]: clamped }
+                      })
+                    }}
+                  />
+                </label>
+              ))}
+            </div>
+          )
+        })()}
       </div>
 
       <Row label="Lock on screen" hint="Keeps OnAir pinned on top until closed or toggled with the shortcut, while keeping drag, resize, and drop active.">
@@ -1462,7 +1474,7 @@ export default function SettingsPanel({
                     await window.api.bridgeRemoteGenerate()
                     showToast('New Remote Room generated.')
                   } catch (err: unknown) {
-                    showToast((err as Error).message || 'Failed to generate room.')
+                    showToast(err instanceof Error && err.message ? err.message : 'Failed to generate room.')
                   }
                 }}>Generate New Room</button>
               <button type="button" className="sp-btn" style={{ flex: 1 }}
@@ -1581,9 +1593,7 @@ export default function SettingsPanel({
                 ? 'Gate: BLOCKED'
                 : voiceSyncState === 'listening'
                   ? 'Gate: OPEN'
-                  : voiceSyncState === 'paused'
-                    ? 'Paused'
-                    : 'Starting…'}
+                  : 'Starting…'}
             </span>
           </div>
         )}

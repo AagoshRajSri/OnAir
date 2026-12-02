@@ -38,12 +38,16 @@ interface SherpaModule {
   onAbort?: (what: unknown) => void
   FS?: {
     writeFile(path: string, data: Uint8Array | string): void
+    unlink?(path: string): void
   }
 }
 
 type WorkerGlobal = typeof globalThis & {
   Module?: SherpaModule
-  FS?: { writeFile(path: string, data: Uint8Array | string): void }
+  FS?: {
+    writeFile(path: string, data: Uint8Array | string): void
+    unlink?(path: string): void
+  }
   createOnlineRecognizer?: (
     module: SherpaModule,
     config: Record<string, unknown>
@@ -78,6 +82,10 @@ let cachedTokensText = ''
 let currentHotwordsEncoded = ''
 let lastPartialText = ''
 let currentEpoch = 0
+// Kept at 700 ms: real Node.js WASM decode check on both models showed en-2023-06-21-int8
+// passes at >=350 ms, whereas zipformer-en-kroko-2025-08-06 clips final words even at 500 ms.
+const FLUSH_ZERO_SAMPLES = Math.round(16000 * 0.7)
+const FLUSH_ZEROS = new Float32Array(FLUSH_ZERO_SAMPLES)
 
 function postOut(msg: AsrWorkerOutMessage): void {
   if (
@@ -165,7 +173,12 @@ function buildRecognizer(hotwords?: string[]): void {
       : {}),
     enableEndpoint: 1
   })
-  stream = recognizer.createStream()
+  try {
+    stream = recognizer.createStream()
+  } catch (err) {
+    disposeRecognizer()
+    throw err
+  }
 }
 
 function handleInit(assets: AsrAssetsPayload, hotwords?: string[]): void {
@@ -224,6 +237,13 @@ function handleInit(assets: AsrAssetsPayload, hotwords?: string[]): void {
         joiner = null
         tokens = null
         wasmBinary = null
+        disposeRecognizer()
+        cachedModule = null
+        cachedTokensText = ''
+        currentHotwordsEncoded = ''
+        delete moduleObj.wasmBinary
+        delete moduleObj.onRuntimeInitialized
+        workerGlobal.Module = undefined
         postOut({
           type: 'error',
           error: err instanceof Error ? err.message : 'Failed to initialize ASR recognizer'
@@ -243,6 +263,14 @@ function handleInit(assets: AsrAssetsPayload, hotwords?: string[]): void {
   try {
     workerGlobal.importScripts?.(blobUrl)
   } catch (err) {
+    encoder = null
+    decoder = null
+    joiner = null
+    tokens = null
+    wasmBinary = null
+    delete moduleObj.wasmBinary
+    delete moduleObj.onRuntimeInitialized
+    workerGlobal.Module = undefined
     postOut({
       type: 'error',
       error: err instanceof Error ? err.message : 'Failed to load ASR WASM glue script'
@@ -277,10 +305,6 @@ function handleAudio(samples: Float32Array): void {
     lastPartialText = ''
   }
 }
-
-// Kept at 700 ms: real Node.js WASM decode check on both models showed en-2023-06-21-int8
-// passes at >=350 ms, whereas zipformer-en-kroko-2025-08-06 clips final words even at 500 ms.
-const FLUSH_ZERO_SAMPLES = Math.round(16000 * 0.7)
 
 function handleBenchmark(audioDurationSec = 5): void {
   if (!recognizer || !stream) {
@@ -332,8 +356,7 @@ function handleBenchmark(audioDurationSec = 5): void {
 function handleFlush(): void {
   if (!recognizer || !stream) return
 
-  const zeros = new Float32Array(FLUSH_ZERO_SAMPLES)
-  stream.acceptWaveform(16000, zeros)
+  stream.acceptWaveform(16000, FLUSH_ZEROS)
   stream.inputFinished?.()
 
   while (recognizer.isReady(stream)) {
@@ -404,12 +427,25 @@ workerGlobal.addEventListener('message', (ev: MessageEvent<AsrWorkerInMessage>) 
         lastPartialText = ''
       }
       break
-    case 'dispose':
+    case 'dispose': {
+      const fsApi = cachedModule?.FS ?? workerGlobal.FS
       disposeRecognizer()
+      if (fsApi?.unlink) {
+        for (const p of ['/encoder.onnx', '/decoder.onnx', '/joiner.onnx', '/tokens.txt', '/hotwords.txt']) {
+          try {
+            fsApi.unlink(p)
+          } catch {
+            /* ignore if absent */
+          }
+        }
+      }
       cachedModule = null
       cachedTokensText = ''
       currentHotwordsEncoded = ''
+      workerGlobal.Module = undefined
+      workerGlobal.createOnlineRecognizer = undefined
       postOut({ type: 'disposed' })
       break
+    }
   }
 })

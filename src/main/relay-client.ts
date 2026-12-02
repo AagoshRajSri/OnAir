@@ -1,7 +1,8 @@
 import { randomUUID } from 'crypto'
-import WebSocket, { type RawData } from 'ws'
+import WebSocket from 'ws'
 import type { BridgeMode, BridgeProvider, BridgeStatus, RemoteBridgeState } from '../shared/types'
 import {
+  MAX_RELAY_PAYLOAD_BYTES,
   buildRoomWsUrl,
   decryptRelayEnvelope,
   deriveRoomAesKey,
@@ -15,12 +16,14 @@ import {
   BridgeContentIngestor,
   isPlainObject,
   isValidBridgeProvider,
+  rawDataToString,
   type ContentIngestorHooks
 } from './bridge-ingest'
 
 const RECONNECT_MIN_MS = 2000
 const RECONNECT_MAX_MS = 15_000
 const MAX_TRACKED_SIDS = 200
+const MAX_INBOUND_QUEUE = 64
 
 export interface RelayClientConfig {
   relayUrl: string
@@ -41,13 +44,6 @@ export interface RelayClientHooks extends ContentIngestorHooks {
   onToast?: (message: string) => void
 }
 
-function rawDataToString(data: RawData): string {
-  if (typeof data === 'string') return data
-  if (Array.isArray(data)) return Buffer.concat(data).toString('utf8')
-  if (data instanceof ArrayBuffer) return Buffer.from(data).toString('utf8')
-  return data.toString('utf8')
-}
-
 export class RelayClient {
   private config: {
     relayUrl: string
@@ -61,6 +57,7 @@ export class RelayClient {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectDelayMs = RECONNECT_MIN_MS
   private stopped = true
+  private startSeq = 0
   private activeKey: CryptoKey | null = null
   private activeRoomId = ''
   private receiverSid = randomUUID()
@@ -70,6 +67,7 @@ export class RelayClient {
   private lastMismatchToastAt = 0
   private sendQueue: Promise<void> = Promise.resolve()
   private inboundQueue: Promise<void> = Promise.resolve()
+  private inboundPendingCount = 0
   private handshakeTimer: ReturnType<typeof setTimeout> | null = null
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
   private pongTimer: ReturnType<typeof setTimeout> | null = null
@@ -157,6 +155,7 @@ export class RelayClient {
   }
 
   async start(): Promise<RelayClientStatus> {
+    const myStartSeq = ++this.startSeq
     this.stopped = false
     this.clearReconnectTimer()
     this.teardownSocket()
@@ -204,7 +203,7 @@ export class RelayClient {
 
     this.activeRoomId = parsedCode.roomId
     this.activeKey = await deriveRoomAesKey(parsedCode.roomId, parsedCode.secretBytes)
-    if (this.stopped) return this.getStatus()
+    if (this.stopped || myStartSeq !== this.startSeq) return this.getStatus()
 
     this.connectSocket(normalizedUrl, parsedCode.roomId)
     return this.getStatus()
@@ -223,7 +222,7 @@ export class RelayClient {
     })
 
     const wsUrl = `${buildRoomWsUrl(normalizedRelayUrl, roomId, 'receiver')}&sid=${encodeURIComponent(this.receiverSid)}`
-    const ws = new WebSocket(wsUrl)
+    const ws = new WebSocket(wsUrl, { maxPayload: MAX_RELAY_PAYLOAD_BYTES })
     this.socket = ws
 
     // Attach error handler immediately upon creation so async CONNECTING/handshake aborts never throw uncaught
@@ -331,7 +330,7 @@ export class RelayClient {
 
     ws.on('message', (rawData) => {
       if (this.socket !== ws || this.stopped) return
-      void this.handleMessage(ws, rawDataToString(rawData))
+      void this.handleMessage(ws, rawDataToString(rawData)).catch(() => {})
     })
 
     ws.on('close', (code, reasonBuf) => {
@@ -426,88 +425,99 @@ export class RelayClient {
     if (!isRelayWireEnvelope(parsed) || !this.activeKey || !this.activeRoomId) {
       return
     }
+    if (this.inboundPendingCount >= MAX_INBOUND_QUEUE) {
+      return
+    }
 
     const envelope = parsed
+    this.inboundPendingCount++
     this.inboundQueue = this.inboundQueue
       .catch(() => {})
       .then(async () => {
-        if (this.socket !== ws || this.stopped || !this.activeKey || !this.activeRoomId) {
-          return
-        }
-        const prevWireSeq = this.lastWireSeqBySid.get(envelope.sid) ?? -1
-        if (envelope.seq <= prevWireSeq) {
-          return
-        }
-
-        let plaintext: RelayPlaintextMessage
         try {
-          plaintext = await decryptRelayEnvelope({
-            key: this.activeKey,
-            roomId: this.activeRoomId,
-            expectedRole: 'sender',
-            envelope
-          })
-        } catch {
+          if (this.socket !== ws || this.stopped || !this.activeKey || !this.activeRoomId) {
+            return
+          }
+          const prevWireSeq = this.lastWireSeqBySid.get(envelope.sid) ?? -1
+          if (envelope.seq <= prevWireSeq) {
+            return
+          }
+
+          let plaintext: RelayPlaintextMessage
+          try {
+            plaintext = await decryptRelayEnvelope({
+              key: this.activeKey,
+              roomId: this.activeRoomId,
+              expectedRole: 'sender',
+              envelope
+            })
+          } catch {
+            if (this.socket !== ws || this.stopped) return
+            const now = Date.now()
+            if (now - this.lastMismatchToastAt > 5000) {
+              this.lastMismatchToastAt = now
+              if (ws.readyState === WebSocket.OPEN) {
+                try {
+                  ws.send(JSON.stringify({ type: 'relay-auth-mismatch', sid: envelope.sid }))
+                } catch {
+                  /* ignore */
+                }
+              }
+              this.emitStatus({
+                ...this.status,
+                remoteError: 'Pairing key mismatch on incoming frame'
+              })
+              this.hooks.onToast?.(
+                'Remote Bridge: failed to decrypt frame — check pairing code on sender.'
+              )
+            }
+            return
+          }
+
           if (this.socket !== ws || this.stopped) return
-          if (ws.readyState === WebSocket.OPEN) {
-            try {
-              ws.send(JSON.stringify({ type: 'relay-auth-mismatch', sid: envelope.sid }))
-            } catch {
-              /* ignore */
+          const latestPrevSeq = this.lastWireSeqBySid.get(envelope.sid) ?? -1
+          if (envelope.seq <= latestPrevSeq) {
+            return
+          }
+
+          this.lastWireSeqBySid.delete(envelope.sid)
+          this.lastWireSeqBySid.set(envelope.sid, envelope.seq)
+          if (this.lastWireSeqBySid.size > MAX_TRACKED_SIDS) {
+            const oldestSid = this.lastWireSeqBySid.keys().next().value
+            if (oldestSid !== undefined) {
+              this.lastWireSeqBySid.delete(oldestSid)
+              this.lastProviderBySid.delete(oldestSid)
             }
           }
-          const now = Date.now()
-          if (now - this.lastMismatchToastAt > 5000) {
-            this.lastMismatchToastAt = now
-            this.emitStatus({
-              ...this.status,
-              remoteError: 'Pairing key mismatch on incoming frame'
-            })
-            this.hooks.onToast?.(
-              'Remote Bridge: failed to decrypt frame — check pairing code on sender.'
-            )
-          }
-          return
-        }
 
-        if (this.socket !== ws || this.stopped) return
-        const latestPrevSeq = this.lastWireSeqBySid.get(envelope.sid) ?? -1
-        if (envelope.seq <= latestPrevSeq) {
-          return
-        }
+          if (plaintext.type === 'hello') {
+            const provider = isValidBridgeProvider(plaintext.provider) ? plaintext.provider : 'chatgpt'
+            this.lastProviderBySid.set(envelope.sid, provider)
+            if (this.status.remoteError) {
+              this.emitStatus({ ...this.status, remoteError: null })
+            }
+            if (plaintext.supportsConfig) {
+              await this.sendEncrypted({
+                type: 'welcome',
+                streamOnlyNew: this.config.streamOnlyNew
+              })
+            }
+            return
+          }
 
-        this.lastWireSeqBySid.delete(envelope.sid)
-        this.lastWireSeqBySid.set(envelope.sid, envelope.seq)
-        if (this.lastWireSeqBySid.size > MAX_TRACKED_SIDS) {
-          const oldestSid = this.lastWireSeqBySid.keys().next().value
-          if (oldestSid !== undefined) {
-            this.lastWireSeqBySid.delete(oldestSid)
-            this.lastProviderBySid.delete(oldestSid)
+          if (plaintext.type === 'content') {
+            if (this.status.remoteError) {
+              this.emitStatus({ ...this.status, remoteError: null })
+            }
+            const fallbackProvider = this.lastProviderBySid.get(envelope.sid) ?? 'chatgpt'
+            this.ingestor.ingest(plaintext as unknown as Record<string, unknown>, fallbackProvider)
           }
+        } finally {
+          this.inboundPendingCount = Math.max(0, this.inboundPendingCount - 1)
         }
-
-        if (plaintext.type === 'hello') {
-          const provider = isValidBridgeProvider(plaintext.provider) ? plaintext.provider : 'chatgpt'
-          this.lastProviderBySid.set(envelope.sid, provider)
-          if (this.status.remoteError) {
-            this.emitStatus({ ...this.status, remoteError: null })
-          }
-          if (plaintext.supportsConfig) {
-            await this.sendEncrypted({
-              type: 'welcome',
-              streamOnlyNew: this.config.streamOnlyNew
-            })
-          }
-          return
-        }
-
-        if (plaintext.type === 'content') {
-          if (this.status.remoteError) {
-            this.emitStatus({ ...this.status, remoteError: null })
-          }
-          const fallbackProvider = this.lastProviderBySid.get(envelope.sid) ?? 'chatgpt'
-          this.ingestor.ingest(plaintext as unknown as Record<string, unknown>, fallbackProvider)
-        }
+      })
+      .catch(() => {
+        /* Handled per-step; keep queue settled */
       })
     return this.inboundQueue
   }
@@ -544,6 +554,7 @@ export class RelayClient {
   }
 
   async stop(): Promise<void> {
+    this.startSeq++
     this.stopped = true
     this.clearReconnectTimer()
     this.clearHeartbeatTimers()

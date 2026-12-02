@@ -242,6 +242,9 @@ export async function encryptRelayEnvelope(opts: {
   const webCrypto = getWebCrypto()
   const iv = webCrypto.getRandomValues(new Uint8Array(IV_BYTES))
   const plaintext = encodeUtf8(JSON.stringify(payload))
+  if (plaintext.byteLength > MAX_RELAY_PAYLOAD_BYTES) {
+    throw new Error('Relay payload exceeds maximum size')
+  }
   const aad = buildEnvelopeAad(roomId, role, sid, seq)
 
   const ctBuffer = await webCrypto.subtle.encrypt(
@@ -298,7 +301,7 @@ export async function decryptRelayEnvelope(opts: {
 
   const iv = base64UrlToBytes(envelope.iv)
   const ct = base64UrlToBytes(envelope.ct)
-  if (!iv || iv.length !== IV_BYTES || !ct || ct.length < 16) {
+  if (!iv || iv.length !== IV_BYTES || !ct || ct.length < 16 || ct.length > MAX_RELAY_PAYLOAD_BYTES + 128) {
     throw new Error('Invalid ciphertext or IV encoding')
   }
 
@@ -319,14 +322,49 @@ export async function decryptRelayEnvelope(opts: {
     throw new Error('Invalid decrypted payload')
   }
   const msg = parsed as Record<string, unknown>
-  if (
-    msg.type !== 'hello' &&
-    msg.type !== 'content' &&
-    msg.type !== 'welcome' &&
-    msg.type !== 'config'
-  ) {
-    throw new Error('Unsupported decrypted message type')
+  if (msg.type === 'hello') {
+    const provider = msg.provider === 'claude' ? 'claude' : 'chatgpt'
+    return {
+      type: 'hello',
+      provider,
+      supportsConfig: typeof msg.supportsConfig === 'boolean' ? msg.supportsConfig : undefined
+    }
   }
-  return parsed as RelayPlaintextMessage
+  if (msg.type === 'content') {
+    if (
+      typeof msg.id !== 'string' ||
+      typeof msg.seq !== 'number' ||
+      typeof msg.text !== 'string' ||
+      typeof msg.final !== 'boolean'
+    ) {
+      throw new Error('Invalid decrypted content message')
+    }
+    const provider =
+      msg.provider === 'claude' || msg.provider === 'selection' ? msg.provider : 'chatgpt'
+    return {
+      type: 'content',
+      id: msg.id,
+      seq: msg.seq,
+      text: msg.text,
+      final: msg.final,
+      provider,
+      ...(typeof msg.sentAt === 'number' && Number.isFinite(msg.sentAt)
+        ? { sentAt: msg.sentAt }
+        : {})
+    }
+  }
+  if (msg.type === 'welcome') {
+    if (typeof msg.streamOnlyNew !== 'boolean') {
+      throw new Error('Invalid decrypted welcome message')
+    }
+    return { type: 'welcome', streamOnlyNew: msg.streamOnlyNew }
+  }
+  if (msg.type === 'config') {
+    if (typeof msg.streamOnlyNew !== 'boolean') {
+      throw new Error('Invalid decrypted config message')
+    }
+    return { type: 'config', streamOnlyNew: msg.streamOnlyNew }
+  }
+  throw new Error('Unsupported decrypted message type')
 }
 

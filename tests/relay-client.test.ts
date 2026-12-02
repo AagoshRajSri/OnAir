@@ -3,11 +3,13 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { WebSocketServer, WebSocket } from 'ws'
 import { RelayClient, type RelayClientStatus } from '../src/main/relay-client'
 import {
+  MAX_RELAY_PAYLOAD_BYTES,
   decryptRelayEnvelope,
   deriveRoomAesKey,
   encryptRelayEnvelope,
   generatePairingCode,
-  isRelayWireEnvelope
+  isRelayWireEnvelope,
+  parsePairingCode
 } from '../src/shared/relay-crypto'
 import type { ContentIncomingPayload } from '../src/shared/types'
 
@@ -306,6 +308,69 @@ describe('RelayClient (M5 E2E & lifecycle)', () => {
         s.destroy()
       }
       await new Promise<void>((resolve) => blackHole.close(() => resolve()))
+    }
+  })
+
+  it('enforces MAX_RELAY_PAYLOAD_BYTES limit and safely drops decrypt errors without unhandled rejections', async () => {
+    const { pairingCode: code1, roomId } = generatePairingCode()
+    const parsed1 = parsePairingCode(code1)
+    expect(parsed1).not.toBeNull()
+    const key = await deriveRoomAesKey(roomId, parsed1 ? parsed1.secretBytes : new Uint8Array(32))
+
+    await expect(
+      encryptRelayEnvelope({
+        key,
+        roomId,
+        role: 'sender',
+        sid: 'sid-limit',
+        seq: 1,
+        payload: {
+          type: 'content',
+          id: 'huge',
+          seq: 1,
+          text: 'x'.repeat(MAX_RELAY_PAYLOAD_BYTES + 1),
+          final: true,
+          provider: 'chatgpt'
+        }
+      })
+    ).rejects.toThrow('maximum size')
+
+    // Verify wrong-key frame returns relay-auth-mismatch without raising unhandledRejection
+    const relay = await startMockRelay()
+    const unhandled: unknown[] = []
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason)
+    }
+    process.on('unhandledRejection', onUnhandled)
+
+    try {
+      const { pairingCode, roomId: clientRoomId } = generatePairingCode()
+      const client = new RelayClient({ relayUrl: relay.url, pairingCode }, { onContent: () => {} })
+      clients.push(client)
+      await client.start()
+      await waitForCondition(() => relay.connections.length === 1)
+
+      const otherParsed = parsePairingCode(generatePairingCode().pairingCode)
+      expect(otherParsed).not.toBeNull()
+      const otherKey = await deriveRoomAesKey(
+        clientRoomId,
+        otherParsed ? otherParsed.secretBytes : new Uint8Array(32)
+      )
+      const bogus = await encryptRelayEnvelope({
+        key: otherKey,
+        roomId: clientRoomId,
+        role: 'sender',
+        sid: 'rogue',
+        seq: 1,
+        payload: { type: 'hello', provider: 'chatgpt' }
+      })
+      relay.connections[0].send(JSON.stringify(bogus))
+
+      await waitForCondition(() => client.getStatus().remoteError === 'Pairing key mismatch on incoming frame')
+      expect(unhandled).toEqual([])
+    } finally {
+      process.off('unhandledRejection', onUnhandled)
+      await relay.close()
     }
   })
 })

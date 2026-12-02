@@ -4,13 +4,17 @@ import { getMainWindow, deliverContentToWindow } from './window'
 import {
   getAppBridgeStatus,
   startAppBridge,
-  stopAppBridge
+  stopAppBridge,
+  updateAppBridgeConfig,
+  type BridgeConfig
 } from './bridge'
 import {
   getAppRelayStatus,
   getCombinedBridgeStatus,
   startAppRelay,
-  stopAppRelay
+  stopAppRelay,
+  updateAppRelayConfig,
+  type RelayClientConfig
 } from './relay-client'
 import { getRemotePairingCode } from './secrets'
 
@@ -71,6 +75,18 @@ export async function startBridgeForSettings(settings: Settings): Promise<void> 
       }
     )
     emitCombinedBridgeStatus('local')
+  })
+}
+
+export async function updateBridgeConfigSerialized(patch: Partial<BridgeConfig>): Promise<void> {
+  return enqueueBridgeOp(async () => {
+    await updateAppBridgeConfig(patch)
+  })
+}
+
+export async function updateRelayConfigSerialized(patch: Partial<RelayClientConfig>): Promise<void> {
+  return enqueueBridgeOp(async () => {
+    await updateAppRelayConfig(patch)
   })
 }
 

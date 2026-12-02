@@ -1,7 +1,7 @@
 import { app, nativeTheme } from 'electron'
 import {
-  clearBoundsTimer,
   createReaderWindow,
+  flushBoundsNow,
   getMainWindow,
   showReaderWindow,
   syncLoginItemSettings
@@ -87,14 +87,14 @@ if (!app.requestSingleInstanceLock()) {
     armVoiceLoopback(false)
     cancelAsrDownload()
     stopClipboardWatcher()
-    clearBoundsTimer()
+    const finalizeFlush = flushBoundsNow().then(() => flushSettings())
     if (installing) {
-      void Promise.allSettled([flushSettings(), stopAllBridges()])
+      void Promise.allSettled([finalizeFlush, stopAllBridges()])
       return
     }
     let quitTimer: ReturnType<typeof setTimeout> | null = null
     void Promise.race([
-      Promise.allSettled([flushSettings(), stopAllBridges()]),
+      Promise.allSettled([finalizeFlush, stopAllBridges()]),
       new Promise<void>((resolve) => {
         quitTimer = setTimeout(resolve, 1500)
         quitTimer.unref?.()

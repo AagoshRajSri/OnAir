@@ -6,8 +6,6 @@ import type {
   AITransformKind
 } from '../../shared/types'
 
-export type { AIProviderId, AIStreamChunkPayload, AIStreamDonePayload, AIStreamErrorPayload, AITransformKind }
-
 export interface PromptRequest {
   streamId: string
   provider: AIProviderId
@@ -60,6 +58,9 @@ export function buildPromptMessages(req: PromptRequest): {
   userContent: string
 } {
   if (req.transform) {
+    if (!Object.hasOwn(TRANSFORM_INSTRUCTIONS, req.transform)) {
+      throw new Error(`Unsupported AI transform: ${String(req.transform)}`)
+    }
     const instruction = TRANSFORM_INSTRUCTIONS[req.transform]
     const source = (req.contextText ?? req.prompt).trim()
     const extra = req.prompt.trim()
