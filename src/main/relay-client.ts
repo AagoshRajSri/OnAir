@@ -279,7 +279,7 @@ export class RelayClient {
         remoteSendersConnected: this.status.remoteSendersConnected
       })
 
-      // 25s heartbeat — plain text 'ping' answered at Cloudflare edge without waking the DO
+      // 25s heartbeat - plain text 'ping' answered at Cloudflare edge without waking the DO
       this.heartbeatTimer = setInterval(() => {
         if (this.socket !== ws || ws.readyState !== WebSocket.OPEN) return
         if (this.lastPongAt > 0 && Date.now() - this.lastPongAt > 40_000) {
@@ -468,7 +468,7 @@ export class RelayClient {
                 remoteError: 'Pairing key mismatch on incoming frame'
               })
               this.hooks.onToast?.(
-                'Remote Bridge: failed to decrypt frame — check pairing code on sender.'
+                'Remote Bridge: failed to decrypt frame - check pairing code on sender.'
               )
             }
             return

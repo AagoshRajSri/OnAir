@@ -245,7 +245,7 @@ describe('Screen capture protection, visibility recovery, Ghost Mode & DPI resiz
     const openHandler = win.webContents.setWindowOpenHandler.mock.calls[0][0]
     expect(openHandler({ url: 'https://example.com' })).toEqual({ action: 'deny' })
 
-    // No native context menu popup — default webContents menu prevented
+    // No native context menu popup, default webContents menu prevented
     const fakeEvent = { preventDefault: vi.fn() }
     win.webContents.emit('context-menu', fakeEvent)
     expect(fakeEvent.preventDefault).toHaveBeenCalledTimes(1)

@@ -429,7 +429,7 @@ async function performConnectWebSocket(): Promise<void> {
   }
   socket = ws
 
-  // 10s handshake timeout — if still CONNECTING after 10s treat as stale without double onclose handling
+  // 10s handshake timeout - if still CONNECTING after 10s treat as stale without double onclose handling
   connectTimeoutTimer = setTimeout(() => {
     connectTimeoutTimer = null
     if (socket === ws && ws.readyState === WebSocket.CONNECTING) {
@@ -883,7 +883,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       sendResponse({ ok: false })
       return false
     }
-    idleRetryCount = 0  // content arriving means user is active — reset backoff
+    idleRetryCount = 0  // content arriving means user is active, reset backoff
     const tabId = sender.tab?.id
     const detectedProvider = providerFromUrl(sender.tab?.url)
     const provider =

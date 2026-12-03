@@ -1,5 +1,5 @@
 /**
- * voice-capture.ts — Dual-Channel Audio Capture Controller (Channel B + Channel A).
+ * voice-capture.ts - Dual-Channel Audio Capture Controller (Channel B + Channel A).
  *
  * - Channel B (physical mic): getUserMedia with WebRTC AEC/NS/AGC, downsampled
  *   off-thread to 16 kHz mono 512-sample frames via a Blob-URL AudioWorklet.
@@ -201,7 +201,7 @@ export class VoiceCaptureController {
         video: true
       })
 
-      // Immediately release video track(s) — only system audio loopback is needed
+      // Immediately release video track(s), since only system audio loopback is needed
       for (const videoTrack of stream.getVideoTracks()) {
         videoTrack.stop()
       }

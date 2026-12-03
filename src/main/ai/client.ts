@@ -43,10 +43,10 @@ export function formatHttpError(
   }
 
   if (status === 401) {
-    return `Authentication failed (401) for ${provider} — check your API key in Settings.`
+    return `Authentication failed (401) for ${provider} - check your API key in Settings.`
   }
   if (status === 403) {
-    return `Access denied (403) for ${provider} — check your API key permissions.`
+    return `Access denied (403) for ${provider} - check your API key permissions.`
   }
   if (status === 404) {
     return detail
@@ -54,7 +54,7 @@ export function formatHttpError(
       : `Model or endpoint not found (404) for ${provider} (${model}).`
   }
   if (status === 429) {
-    return `Rate limit exceeded (429) for ${provider} — wait a moment and try again.`
+    return `Rate limit exceeded (429) for ${provider} - wait a moment and try again.`
   }
   return detail ? `${provider} error (${status}): ${detail}` : `${provider} HTTP error (${status})`
 }
@@ -426,7 +426,7 @@ export async function runAiStream(
         errorObj.code === 'ECONNREFUSED' ||
         /fetch failed|ECONNREFUSED/i.test(errorObj.message || ''))
     ) {
-      msg = `Could not reach Ollama at ${req.ollamaUrl || 'http://127.0.0.1:11434'} — ensure Ollama is running.`
+      msg = `Could not reach Ollama at ${req.ollamaUrl || 'http://127.0.0.1:11434'} - ensure Ollama is running.`
     } else {
       msg = errorObj.message || `AI stream error (${req.provider})`
     }

@@ -204,7 +204,7 @@ async function initPopup(): Promise<void> {
       tabToggle.disabled = false
       tabToggleWrap.classList.remove('disabled')
       if (!state.contentAttached) {
-        tabSite.textContent = `${siteLabel} — refresh tab (F5) to enable mirroring`
+        tabSite.textContent = `${siteLabel} - refresh tab (F5) to enable mirroring`
         tabSite.className = 'subtext warn'
         liveChip.hidden = true
         sendLatestBtn.disabled = true

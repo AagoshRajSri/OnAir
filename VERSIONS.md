@@ -1,4 +1,4 @@
-# OnAir — Version Record
+# OnAir - Version Record
 
 All installed package versions are recorded here per the build spec.
 
@@ -48,8 +48,8 @@ All installed package versions are recorded here per the build spec.
 ## Extra Package Rationale
 
 - **Phase 1**: All packages above (except Phase 2 additions) are required by the Phase 1 Build Spec §1.2 (`eslint.config.mjs` wires `@electron-toolkit/eslint-config-ts`, `@electron-toolkit/eslint-config-prettier`, and `eslint-plugin-react-hooks` for ESLint v9 flat config).
-- **Phase 2**: Added `ws` (`8.23.0`) and `@types/ws` (`8.18.2`) — Localhost WebSocket bridge for Phase 2 Chrome extension (`extension/build.mjs` bundles MV3 with esbuild already included via Vite).
-- **Phase 3**: Zero new runtime or dev packages — Speed Engine (RSVP/Bionic), SSE/Ollama streaming (`fetch`), and DPAPI encryption (`safeStorage`) use built-in Electron/Node primitives.
+- **Phase 2**: Added `ws` (`8.23.0`) and `@types/ws` (`8.18.2`) - Localhost WebSocket bridge for Phase 2 Chrome extension (`extension/build.mjs` bundles MV3 with esbuild already included via Vite).
+- **Phase 3**: Zero new runtime or dev packages - Speed Engine (RSVP/Bionic), SSE/Ollama streaming (`fetch`), and DPAPI encryption (`safeStorage`) use built-in Electron/Node primitives.
 
 ## Milestone Log
 

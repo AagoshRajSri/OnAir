@@ -1,22 +1,22 @@
 /**
- * crosstalk-gate.ts — Layer 2 Cross-Talk Bleed Gate.
+ * crosstalk-gate.ts - Layer 2 Cross-Talk Bleed Gate.
  *
  * Consumes raw per-frame RMS energy from two channels:
- *   - Channel B (physical microphone)  — computed by AudioWorklet (M2)
- *   - Loopback (Windows WASAPI system playback) — computed from WASAPI tap (M2)
+ *   - Channel B (physical microphone)  - computed by AudioWorklet (M2)
+ *   - Loopback (Windows WASAPI system playback) - computed from WASAPI tap (M2)
  *
  * Outputs a gate decision (open / gated) used by the voice aligner to decide
  * whether to feed ASR tokens and advance the teleprompter position.
  *
- * Zero DOM, zero audio APIs, zero network — 100% unit-testable with Vitest.
+ * Zero DOM, zero audio APIs, zero network - 100% unit-testable with Vitest.
  */
 
 export interface CrosstalkGateConfig {
   /**
    * Acoustic environment mode.
-   * 'earphones' — no speaker-to-mic bleed possible; gate based on VAD floor only.
-   * 'speakers'  — always apply loopback bleed ratio test.
-   * 'auto'      — apply speakers logic only when loopback energy is detectably active;
+   * 'earphones' - no speaker-to-mic bleed possible; gate based on VAD floor only.
+   * 'speakers'  - always apply loopback bleed ratio test.
+   * 'auto'      - apply speakers logic only when loopback energy is detectably active;
    *               otherwise behaves like 'earphones'.
    */
   acousticMode?: 'auto' | 'earphones' | 'speakers'
@@ -162,7 +162,7 @@ export class CrosstalkGate {
   // ── Gate decision ────────────────────────────────────────────────────────────
 
   /**
-   * Returns `true` when the gate is **open** (user is speaking — safe to feed ASR).
+   * Returns `true` when the gate is **open** (user is speaking, safe to feed ASR).
    * Returns `false` when **gated** (speaker bleed, remote caller audio, or silence).
    */
   isOpen(): boolean {

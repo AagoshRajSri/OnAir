@@ -1,7 +1,7 @@
 /**
- * vad.worker.ts — Offline Voice Activity Detection Web Worker (sherpa-onnx Silero VAD v5 WASM).
+ * vad.worker.ts - Offline Voice Activity Detection Web Worker (sherpa-onnx Silero VAD v5 WASM).
  *
- * Classic worker (no { type: 'module' }) — importScripts() works in Electron/Chromium.
+ * Classic worker (no { type: 'module' }) - importScripts() works in Electron/Chromium.
  *
  * Zero-fetch Emscripten boot (same pattern as asr.worker.ts):
  *   1. Receives { vadGlueJs, vadWrapperJs, vadWasmBinary, vadModel } via Transferable.
@@ -12,9 +12,9 @@
  *
  * Per-frame protocol (512-sample 16 kHz Float32Array frames):
  *   Input:  { type: 'audio', samples: Float32Array }
- *   Output: { type: 'speech' }   — VAD says speech is active this frame
- *           { type: 'silence' }  — VAD says silence / no speech
- *           { type: 'ready' }    — boot complete
+ *   Output: { type: 'speech' }   - VAD says speech is active this frame
+ *           { type: 'silence' }  - VAD says silence / no speech
+ *           { type: 'ready' }    - boot complete
  *           { type: 'error', error: string }
  */
 
@@ -89,7 +89,7 @@ function handleInit(assets: VadAssetsPayload): void {
         if (!fsApi) throw new Error('Emscripten MEMFS unavailable in VAD worker')
         if (!vadModel) throw new Error('VAD model payload unavailable')
 
-        // Write silero_vad_v5.onnx into MEMFS — verified compatible with v1.13.6 VAD WASM
+        // Write silero_vad_v5.onnx into MEMFS, verified compatible with v1.13.6 VAD WASM
         fsApi.writeFile('/silero_vad_v5.onnx', vadModel)
         vadModel = null
         vadWasmBinary = null
@@ -98,7 +98,7 @@ function handleInit(assets: VadAssetsPayload): void {
 
         const createFn = workerGlobal.createVad
         if (typeof createFn !== 'function') {
-          throw new Error('createVad missing from VAD WASM glue — vadWrapperJs may not have loaded')
+          throw new Error('createVad missing from VAD WASM glue - vadWrapperJs may not have loaded')
         }
 
         cachedModule = moduleObj

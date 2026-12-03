@@ -1,5 +1,5 @@
 /**
- * word-y-mapper.ts — Zero-DOM-bloat word-index <-> scrollTop resolver.
+ * word-y-mapper.ts - Zero-DOM-bloat word-index <-> scrollTop resolver.
  *
  * Resolves `anchorWordIndex -> targetScrollTop` (aligned to the .reading-guide-band
  * focus line at 39% viewport height) and `scrollTop -> nearestWordIndex` (via binary

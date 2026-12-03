@@ -103,7 +103,7 @@ export function setGhostMode(win: BrowserWindow, enabled: boolean): boolean {
     win.webContents.send(IPC.windowGhostChanged, false)
     win.webContents.send(
       IPC.toast,
-      'Ghost Mode shortcut conflicts with another app — reassign it in Keys first.'
+      'Ghost Mode shortcut conflicts with another app - reassign it in Keys first.'
     )
     return false
   }

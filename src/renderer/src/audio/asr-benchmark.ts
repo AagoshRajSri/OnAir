@@ -1,5 +1,5 @@
 /**
- * asr-benchmark.ts — One-time / manual hardware speed self-test for ASR model tiers.
+ * asr-benchmark.ts - One-time / manual hardware speed self-test for ASR model tiers.
  *
  * Boots an isolated ASR worker, feeds 5s of 16 kHz synthetic audio in 512-sample chunks,
  * checks RTF <= 0.55 and P95 chunk latency <= 180 ms, and guarantees worker termination.

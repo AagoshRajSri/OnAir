@@ -1,10 +1,10 @@
-// lib/reflow.ts — Display-time soft-wrap recovery and speech telemetry helpers
+// lib/reflow.ts - Display-time soft-wrap recovery and speech telemetry helpers
 
 const STRUCTURED_LINE_RE =
   /^(?:[•●◦▪▸►*\-+]\s|\d+[.)]\s|\([a-z0-9]{1,3}\)\s|\[\d+\]\s|#{1,6}\s|>\s?)/i
 const KEY_VALUE_RE = /^[^:]{1,42}\s?:\s+\S/
 const HEADING_COLON_RE = /^[^.!?;]{1,42}:$/
-const TERMINAL_PUNCT_RE = /[.!?:;…—]["'”’)\]]*$/
+const TERMINAL_PUNCT_RE = /[.!?:;…\u2014]["'”’)\]]*$/
 const CONTINUATION_END_RE =
   /(?:\b(?:a|an|the|on|in|of|for|to|by|at|as|with|from|and|or|that|which|into|over|under|between|is|are|was|were)|[,(["'“‘\-–/])$/i
 const CONTINUATION_START_RE =

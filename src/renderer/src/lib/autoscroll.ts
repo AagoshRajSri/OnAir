@@ -1,4 +1,4 @@
-// lib/autoscroll.ts — RAF-based auto-scroll with optional Section 9 Smoothness metrics
+// lib/autoscroll.ts - RAF-based auto-scroll with optional Section 9 Smoothness metrics
 
 export type SmoothnessCallback = (avgFps: number, over33Pct: number) => void
 
@@ -118,7 +118,7 @@ export class AutoScroller {
   stop(): void {
     this.mainScrollActive = false
     if (this.voiceMode) {
-      // Voice mode keeps the RAF alive — only reset constant-velocity state
+      // Voice mode keeps the RAF alive, only reset constant-velocity state
       this.voiceVelocityPxS = 0
       this.frameDeltas = []
       this.elapsedMs = 0

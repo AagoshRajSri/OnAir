@@ -679,12 +679,12 @@ export async function loadAsrAssets(tier: VoiceModelTier = 'standard'): Promise<
       tokens
     }
 
-    // Also try to load VAD assets (optional — VoiceSyncSession degrades gracefully without them)
+    // Also try to load VAD assets (optional, VoiceSyncSession degrades gracefully without them)
     let vadAssets: VadAssetsPayload | undefined
     try {
       vadAssets = await loadVadAssets()
     } catch {
-      // VAD not downloaded — VoiceSyncSession will skip VAD gating
+      // VAD not downloaded, VoiceSyncSession will skip VAD gating
     }
 
     return { ok: true, assets, vadAssets }

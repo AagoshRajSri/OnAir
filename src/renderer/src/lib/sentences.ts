@@ -1,4 +1,4 @@
-// lib/sentences.ts — Intl.Segmenter sentence splitting
+// lib/sentences.ts - Intl.Segmenter sentence splitting
 export interface SentenceSegment {
   index: number
   text: string

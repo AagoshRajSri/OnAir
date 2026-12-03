@@ -59,7 +59,7 @@ describe('Shared Remote Relay E2EE Crypto (M1)', () => {
       type: 'content' as const,
       id: 'reply-1',
       seq: 1,
-      text: 'Unicode 🚀 Café résumé — '.repeat(1500),
+      text: 'Unicode 🚀 Café résumé - '.repeat(1500),
       final: false,
       provider: 'chatgpt' as const,
       sentAt: 123456.78

@@ -1,11 +1,11 @@
 /**
- * voice-aligner.ts — Pure TypeScript monotonic sliding-window word aligner.
+ * voice-aligner.ts - Pure TypeScript monotonic sliding-window word aligner.
  *
  * Receives cumulative partial ASR token streams (where the trailing 1-2 words
  * may still revise before an `endpoint` event) and advances `anchorWordIndex`
  * through a teleprompter script monotonically using fuzzy word matching.
  *
- * Zero DOM, zero audio, zero network — 100% unit-testable with Vitest.
+ * Zero DOM, zero audio, zero network - 100% unit-testable with Vitest.
  */
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -290,7 +290,7 @@ export function normalizeToken(raw: string, opts: TokenizeOptions = {}): string 
   const straight = raw.replace(/[\u2018\u2019\u02BC]/g, "'")
 
   // Preserve trailing '%' only for numeric percentages like "50%" when not a compound range
-  if (!/[-/_–—\u2010\u2011\u2212]/.test(straight)) {
+  if (!/[-/_–\u2014\u2010\u2011\u2212]/.test(straight)) {
     return normalizeSingleSegment(straight, expandAcronyms)
   }
 
@@ -298,7 +298,7 @@ export function normalizeToken(raw: string, opts: TokenizeOptions = {}): string 
   if (!stripped) return ''
 
   // Split interior hyphen, slash, underscore, en-dash, em-dash compounds onto same sourceWordIndex
-  const parts = stripped.split(/[-/_–—\u2010\u2011\u2212]+/)
+  const parts = stripped.split(/[-/_–\u2014\u2010\u2011\u2212]+/)
   let out = ''
   for (let i = 0; i < parts.length; i++) {
     const norm = normalizeSingleSegment(parts[i], expandAcronyms)
@@ -555,7 +555,7 @@ export class VoiceAligner {
   private minHits: number
   private readonly tailUnstable: number
 
-  // Per-utterance state — reset by processEndpoint(), NOT by appendScript()/setScript()
+  // Per-utterance state, reset by processEndpoint(), NOT by appendScript()/setScript()
   private prevPartialTokens: string[] = []
   private processedCommittedCount = 0
   private pendingHitCount = 0
@@ -614,7 +614,7 @@ export class VoiceAligner {
 
   /**
    * Extend the script with additional text (live LLM streaming append).
-   * Preserves anchorWordIndex — does NOT reset position.
+   * Preserves anchorWordIndex, does NOT reset position.
    */
   appendScript(additionalText: string): void {
     const parsed = tokenizeTextWithSource(additionalText, this.sourceWordCount)
@@ -940,7 +940,7 @@ export class VoiceAligner {
         if (alreadyMissed) {
           continue
         }
-        // No match in window — filler word, cough, or bleed artifact.
+        // No match in window (filler word, cough, or bleed artifact).
         // Gently decay pending count so isolated mismatches don't stall advancement.
         if (this.pendingHitCount > 0) {
           this.pendingHitCount = Math.max(0, this.pendingHitCount - 1)

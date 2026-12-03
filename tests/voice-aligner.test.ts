@@ -357,7 +357,7 @@ describe('VoiceAligner', () => {
     speakers.setScript('alpha bravo charlie delta echo')
     speakers.processPartial('alpha') // 1 tail hit at idx 0
     expect(speakers.getAnchorWordIndex()).toBe(0)
-    speakers.processPartial('alpha unmatchedxyz') // 'alpha' graduates to committed — still only 1 hit total
+    speakers.processPartial('alpha unmatchedxyz') // 'alpha' graduates to committed, still only 1 hit total
     expect(speakers.getAnchorWordIndex()).toBe(0)
     speakers.processPartial('alpha unmatchedxyz bravo charlie') // 2 fresh matching hits -> advances past charlie
     expect(speakers.getAnchorWordIndex()).toBe(3)
@@ -550,7 +550,7 @@ describe('VoiceAligner', () => {
     aligner.processEndpoint('w0 stray w1')
     expect(aligner.getAnchorWordIndex()).toBe(2)
 
-    // Utterance ended above — streak state cleared so single hit in next utterance won't advance speakers mode
+    // Utterance ended above, streak state cleared so single hit in next utterance won't advance speakers mode
     aligner.processEndpoint('w2')
     expect(aligner.getAnchorWordIndex()).toBe(2)
   })

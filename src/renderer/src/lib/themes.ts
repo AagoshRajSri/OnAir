@@ -1,4 +1,4 @@
-// lib/themes.ts — All theme definitions and CSS variable application
+// lib/themes.ts - All theme definitions and CSS variable application
 import type { ThemeId, Settings } from '../../../shared/types'
 
 export interface ThemePreset {

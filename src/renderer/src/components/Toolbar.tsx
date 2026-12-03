@@ -177,7 +177,7 @@ export default function Toolbar({
             onClick={onToggleVoiceSync}
             className={voiceSyncEnabled ? `voice-${voiceSyncState}` : ''}
             aria-label={voiceSyncEnabled ? 'Disable voice sync' : 'Enable voice sync'}
-            data-tooltip="Voice Sync (Beta) — offline voice scrolling"
+            data-tooltip="Voice Sync (Beta) - offline voice scrolling"
           >
             <IconMic />
             <span className="tb-label">Voice</span>

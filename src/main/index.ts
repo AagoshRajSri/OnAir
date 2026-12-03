@@ -45,7 +45,7 @@ if (!app.requestSingleInstanceLock()) {
         if (!win.isDestroyed()) {
           win.webContents.send(
             IPC.toast,
-            `${settings.shortcuts.toggleWindow} is in use by another app — relaunch OnAir icon to recover if hidden.`
+            `${settings.shortcuts.toggleWindow} is in use by another app - relaunch OnAir icon to recover if hidden.`
           )
         }
       }

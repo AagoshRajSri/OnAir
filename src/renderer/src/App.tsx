@@ -844,7 +844,7 @@ export default function App(): ReactElement {
           },
           onLoopbackDegraded: (reason) => {
             if (!cancelled) {
-              showToast(`Loopback unavailable (${reason}) — earphones mode`)
+              showToast(`Loopback unavailable (${reason}) - earphones mode`)
             }
           },
           onError: (err) => {
@@ -2055,7 +2055,7 @@ export default function App(): ReactElement {
               <button
                 type="button"
                 className={`ext-dock-btn${settings.voiceSyncEnabled ? ` voice-${voiceSyncState}` : ''}`}
-                data-tooltip="Voice Sync (Beta) — offline voice scrolling"
+                data-tooltip="Voice Sync (Beta) - offline voice scrolling"
                 aria-label={settings.voiceSyncEnabled ? 'Disable voice sync' : 'Enable voice sync'}
                 onClick={() => void toggleVoiceSync()}
               >

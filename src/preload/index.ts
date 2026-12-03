@@ -22,7 +22,7 @@ import type {
 } from '../shared/types'
 import { IPC } from '../shared/types'
 
-// Expose ONLY window.api — never expose ipcRenderer itself
+// Expose ONLY window.api, never expose ipcRenderer itself
 contextBridge.exposeInMainWorld('api', {
   // ── Invoke / reply ───────────────────────────────────────────
   settingsGet: (): Promise<Settings> =>

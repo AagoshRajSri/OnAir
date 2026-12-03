@@ -1,5 +1,5 @@
 /**
- * voice-capture.worklet.ts — Self-contained AudioWorklet source & Blob URL factory.
+ * voice-capture.worklet.ts - Self-contained AudioWorklet source & Blob URL factory.
  *
  * Loaded via Blob URL so it works identically in dev, ASAR, and file:// production
  * builds without separate worker asset path resolution.
@@ -12,7 +12,7 @@
  *   8th-order cascaded biquads, cutoff 6.5 kHz, fractional resampler.
  *   Alias rejection ≥ 30 dB (lower quality, documented).
  *
- * The filter code is embedded by getDspFiltersSource() — the EXACT same math
+ * The filter code is embedded by getDspFiltersSource() - the EXACT same math
  * tested by Vitest. No ES imports inside the blob; no two diverging copies.
  */
 
@@ -54,7 +54,7 @@ class OnAirVoiceCaptureProcessor extends AudioWorkletProcessor {
     this._srcRate = srcRate;
     var Dsp = globalThis.OnAirDsp;
     if (srcRate === TARGET_SR) {
-      this._decimator = null;  // bypass — no decimation needed
+      this._decimator = null;  // bypass, no decimation needed
     } else if (srcRate === FIR_IN_RATE) {
       // Integer 3:1 ratio → high-quality FIR polyphase path
       this._decimator = new Dsp.PolyphaseDecimator();

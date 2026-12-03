@@ -1,5 +1,5 @@
 /**
- * vad-gate.ts — Pure pre-speech ring buffer + post-speech hangover state machine.
+ * vad-gate.ts - Pure pre-speech ring buffer + post-speech hangover state machine.
  *
  * Bridges raw 512-sample 16 kHz frames + Silero VAD decisions to the streaming ASR:
  *   - Pre-speech ring buffer: 10 × 512 samples = 5,120 samples (320 ms)
@@ -7,7 +7,7 @@
  *   - Non-speech frames:      0 samples forwarded to ASR
  *   - On hangover expiry:     signals `endpoint: true` so ASR flushes tail zeros + inputFinished()
  *
- * Zero DOM, zero Worker globals — 100% unit-testable with Vitest.
+ * Zero DOM, zero Worker globals - 100% unit-testable with Vitest.
  */
 
 export const VAD_PRE_SPEECH_WINDOWS = 10 // 10 × 512 = 5120 samples = 320 ms
@@ -66,7 +66,7 @@ export class RingBuffer<T> {
 export interface VadStepResult {
   /** Ordered 512-sample frames to forward to ASR for this step. */
   forward: Float32Array[]
-  /** True when hangover just expired — caller should flush tail zeros + inputFinished(). */
+  /** True when hangover just expired, so caller should flush tail zeros + inputFinished(). */
   endpoint: boolean
 }
 

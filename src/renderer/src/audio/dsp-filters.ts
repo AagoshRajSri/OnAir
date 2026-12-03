@@ -1,7 +1,7 @@
 /**
- * dsp-filters.ts — Pure anti-aliasing filter math for voice-capture downsampling.
+ * dsp-filters.ts - Pure anti-aliasing filter math for voice-capture downsampling.
  *
- * Zero AudioWorklet globals — fully importable by Vitest.
+ * Zero AudioWorklet globals, fully importable by Vitest.
  *
  * FIR path  (48 kHz → 16 kHz, integer 3:1 ratio):
  *   Windowed-sinc low-pass, Kaiser window, 71 taps, cutoff 7 kHz.
@@ -15,7 +15,7 @@
 
 // ─── Kaiser window FIR ───────────────────────────────────────────────────────
 
-/** Modified Bessel function I0 (zeroth order) — numerical series. */
+/** Modified Bessel function I0 (zeroth order), numerical series. */
 function besselI0(x: number): number {
   let sum = 1
   let term = 1
@@ -76,7 +76,7 @@ function getKaiserCoeffs(): Float32Array {
 }
 
 /**
- * Polyphase FIR decimator — only computes every Dth output sample.
+ * Polyphase FIR decimator - only computes every Dth output sample.
  *
  * Usage:
  *   const dec = new PolyphaseDecimator()
@@ -224,7 +224,7 @@ function biquadProcess(
 /**
  * Cascaded 8th-order Butterworth decimator + fractional resampler.
  *
- * NOTE: Lower quality than PolyphaseDecimator — use only when input rate ≠ 48 kHz.
+ * NOTE: Lower quality than PolyphaseDecimator, use only when input rate ≠ 48 kHz.
  * The IIR filter has ~30 dB alias rejection at Nyquist of 16 kHz.
  */
 export class ButterworthDecimator {

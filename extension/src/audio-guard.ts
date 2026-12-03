@@ -1,5 +1,5 @@
 /**
- * audio-guard.ts — Read-only audio device inspection for Strict Isolation Guard.
+ * audio-guard.ts - Read-only audio device inspection for Strict Isolation Guard.
  *
  * Zero DOM manipulation. Pure function that inspects MediaDeviceInfo[] for known
  * virtual loopback device labels. Used by popup.ts and testable in extension/tests/.

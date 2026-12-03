@@ -983,7 +983,7 @@ export default function SettingsPanel({
         label="Hide from screen shares &amp; taskbar"
         hint={
           conflicts.includes('toggleWindow')
-            ? `${settings.shortcuts.toggleWindow} is in use by another app — relaunch OnAir icon to recover if hidden. ${settings.shortcuts.toggleGhost} toggles Ghost Mode (click-through).`
+            ? `${settings.shortcuts.toggleWindow} is in use by another app - relaunch OnAir icon to recover if hidden. ${settings.shortcuts.toggleGhost} toggles Ghost Mode (click-through).`
             : `Excludes OnAir from Zoom/Meet/Teams/Discord, OBS, Snipping Tool, taskbar & locks cursor glyph cleanly. Press ${settings.shortcuts.toggleGhost} for Ghost Mode click-through; use Drag & Drop or Ctrl+Alt+V instead of Open file while sharing.`
         }
       >
@@ -1290,7 +1290,7 @@ export default function SettingsPanel({
         </Row>
       ) : (
         <>
-          <p className="sp-section-title">API Key — {settings.aiProvider}</p>
+          <p className="sp-section-title">API Key - {settings.aiProvider}</p>
           <div className="sp-row" style={{ marginBottom: 6 }}>
             <span className="sp-label">Status</span>
             <span style={{ fontSize: 10, color: hasKeyMap[settings.aiProvider] ? '#4ade80' : 'var(--ui-text-dim)' }}>
@@ -1535,7 +1535,7 @@ export default function SettingsPanel({
         </p>
         <Row
           label="Voice-Sync scrolling"
-          hint="Runs fully on your device — no audio leaves your computer. Accuracy varies with microphone quality and background noise."
+          hint="Runs fully on your device - no audio leaves your computer. Accuracy varies with microphone quality and background noise."
         >
           <Toggle
             id="sp-voice-sync"
@@ -2020,7 +2020,7 @@ export default function SettingsPanel({
 
         <div className="sp-hint" style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
           <span>
-            • <strong>AI Isolation Check:</strong> Talk while system audio is silent — Channel A stays flat{' '}
+            • <strong>AI Isolation Check:</strong> Talk while system audio is silent - Channel A stays flat{' '}
             {selfTestLevels.maxMic > 0.003
               ? selfTestLevels.maxLoop < 0.012
                 ? '(PASS)'
@@ -2028,7 +2028,7 @@ export default function SettingsPanel({
               : ''}
           </span>
           <span>
-            • <strong>Speaker Bleed Gate Check (Open Speakers):</strong> Play system audio while silent — Channel A spikes and Gate switches to BLOCKED{' '}
+            • <strong>Speaker Bleed Gate Check (Open Speakers):</strong> Play system audio while silent - Channel A spikes and Gate switches to BLOCKED{' '}
             {selfTestLevels.maxLoop >= 0.012
               ? selfTestLevels.blockedObserved
                 ? '(PASS)'

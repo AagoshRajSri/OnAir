@@ -1,4 +1,4 @@
-// lib/optics.ts — Cognitive & broadcast teleprompter viewport-responsive typography
+// lib/optics.ts - Cognitive & broadcast teleprompter viewport-responsive typography
 
 import type { Settings } from '../../../shared/types'
 

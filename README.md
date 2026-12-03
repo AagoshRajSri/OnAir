@@ -12,7 +12,7 @@
 - **Always on top**: Runs at `screen-saver` level so it stays pinned above presentations and full-screen meetings while hidden from viewers.
 - **Frameless shadowless transparent window**: Supports DPI-aware custom 8-edge/corner resizing (down to `180×110` including the bottom-left exterior drag gutter) and compositor alpha opacity (`--win-opacity`) with a clean shadowless card.
 - **Camera top-center & custom default bounds**: First-run placement centers the visible card below the webcam flush with the top edge (`computeTopCenterBounds`). Includes a **Snap** (`Top`) quick button, **Use Current** capture, editable custom `W`/`H`/`X`/`Y` default bounds, **Reset**, and **Always open at default location & size** on launch (preserving current window size when no custom default is saved).
-- **Unobstructed compact mode & left-only scrollable docks**: When resized below `320×200` (down to `180×110`), top chrome collapses and controls move cleanly outside into a single **left-side** vertical pill dock (window, file/paste/edit/AI/mode, hide, and `Close` at the end) plus an exterior bottom navigation dock—leaving the right edge completely clear. Both the compact left dock and the standard top bar's left action group support smooth scrolling with hidden scrollbars (`scrollbar-width: none` / `::-webkit-scrollbar`) and progressive edge-fade overflow cues, paired with unified `16×16` SVG icons, one-word in-DOM `data-tooltip` labels, and automatic `Scroll` label hiding below `380 px` stage width.
+- **Unobstructed compact mode & left-only scrollable docks**: When resized below `320×200` (down to `180×110`), top chrome collapses and controls move cleanly outside into a single **left-side** vertical pill dock (window, file/paste/edit/AI/mode, hide, and `Close` at the end) plus an exterior bottom navigation dock, leaving the right edge completely clear. Both the compact left dock and the standard top bar's left action group support smooth scrolling with hidden scrollbars (`scrollbar-width: none` / `::-webkit-scrollbar`) and progressive edge-fade overflow cues, paired with unified `16×16` SVG icons, one-word in-DOM `data-tooltip` labels, and automatic `Scroll` label hiding below `380 px` stage width.
 - **Drag & lock controls**: Dedicated 10 px top drag strip + exterior circular drag handle, with position Lock (`Ctrl+Alt+L`) pinning always-on-top while keeping drag and resize active.
 - **Zero-shift overlay toolbar**: 32 px toolbar keeping all reading/window actions horizontally scrollable on the left (wheel-to-horizontal scrolling + fade-edge cues, right window controls pinned with `Close` at the end). In `Hover` mode, `.toolbar-overlay` floats as an `absolute` top overlay so hovering never shifts or reflows reading text; also supports `Always` and `Minimal` visibility modes (auto-collapsed below `100 px` height).
 - **Capture-safe in-DOM UI & context menu**: Right-click menu, portaled settings dropdowns (`createPortal` to `document.body` to prevent `backdrop-filter` offset), color pickers, and one-word tooltips render purely in-DOM inside the protected HWND with zero external Chromium/Win32 popup leaks (uses Drag & Drop or `Ctrl+Alt+V` while sharing if avoiding the OS File Open dialog).
@@ -206,8 +206,8 @@ Measured directly on the packaged build (`dist/win-unpacked/OnAir.exe`, Electron
 | `content-display` | ~50,000 chars | 30 | **25.700 ms** | **32.000 ms** | 6.200 / 32.600 ms | Median `< 100 ms` |
 | `theme-switch` | Theme swatch (~50k chars) | 30 | **30.300 ms** | **31.400 ms** | 16.900 / 32.500 ms | Median `< 100 ms` |
 | `session-switch` | ~100,000 chars | 30 | **24.900 ms** | **30.200 ms** | 18.700 / 35.300 ms | Median `< 300 ms` |
-| `Smoothness` | 10 s auto-scroll @ speed `200` | 10 s run | **60.057 FPS** avg | **0.0%** > 33 ms | — | $\ge$ 55 FPS, $\le$ 1% > 33 ms |
-| `Idle memory` | 60 s idle, 4 processes (no flags) | 4 procs | **111.08 MB** *(Task Mgr)* | — | 199.74 MB private commit / 365.20 MB total WS | Proposed `< 250 MB` |
+| `Smoothness` | 10 s auto-scroll @ speed `200` | 10 s run | **60.057 FPS** avg | **0.0%** > 33 ms | - | $\ge$ 55 FPS, $\le$ 1% > 33 ms |
+| `Idle memory` | 60 s idle, 4 processes (no flags) | 4 procs | **111.08 MB** *(Task Mgr)* | - | 199.74 MB private commit / 365.20 MB total WS | Proposed `< 250 MB` |
 
 *(Task Manager's `Memory` metric sums `WorkingSetPrivate` across all 4 `OnAir.exe` processes without double-counting shared Chromium binaries. Note on measurement path: synthetic `WM_HOTKEY` global keystrokes are isolated in non-interactive Windows shells, so `scripts/verify-phase1-s9.mjs` invokes `window.api.windowApply({ hidden })` and `window.api.clipboardImport()` over CDP after real Windows clipboard updates; this bypasses OS `WM_HOTKEY` queue dispatch before `metrics.start()` and converges on the identical `win.show()` -> `win.on('show')` and `importFromClipboard()` -> double-`rAF` pipelines.)*
 
@@ -223,13 +223,13 @@ Measured end-to-end latency from local WebSocket frame arrival through the Elect
 
 | Metric | Result | Target | Margin |
 |---|---:|---:|---:|
-| Total trials | 33 | — | — |
-| Discarded warmup trials | 3 | — | — |
-| Measured trials | 30 | — | — |
+| Total trials | 33 | - | - |
+| Discarded warmup trials | 3 | - | - |
+| Measured trials | 30 | - | - |
 | **Median latency** | **16.821 ms** | **< 150 ms** | **8.9× faster** |
 | P95 latency | 33.484 ms | < 250 ms | 7.5× faster |
-| Minimum latency | 0.784 ms | — | — |
-| Maximum latency | 33.837 ms | — | — |
+| Minimum latency | 0.784 ms | - | - |
+| Maximum latency | 33.837 ms | - | - |
 
 ---
 
@@ -241,9 +241,9 @@ Measured directly on the packaged Electron build (`dist/win-unpacked/OnAir.exe`)
 | `mode-switch` | Local | 36 (33) | **36.8 ms** | **39.5 ms** | < 100 ms / < 200 ms |
 | `ai-chunk-paint` | Local | 42 (39) | **25.6 ms** | **32.4 ms** | < 33 ms / < 66 ms |
 | `rsvp-jitter` | Local | 39 (36) | **7.8 ms** | **18.1 ms** | < 16 ms / < 32 ms |
-| `ai-ttft-<provider>` | AI / Network | 2 | 50.87 / 3.39 ms | — | Report only (separated) |
-| `ai-tps-<provider>` | AI / Network | 2 | 32.99 / 38.87 tok/s | — | Report only (separated) |
-| RSVP reticle center drift | Visual | 20 words | **0.00 px** | — | 0 px |
+| `ai-ttft-<provider>` | AI / Network | 2 | 50.87 / 3.39 ms | - | Report only (separated) |
+| `ai-tps-<provider>` | AI / Network | 2 | 32.99 / 38.87 tok/s | - | Report only (separated) |
+| RSVP reticle center drift | Visual | 20 words | **0.00 px** | - | 0 px |
 
 ---
 

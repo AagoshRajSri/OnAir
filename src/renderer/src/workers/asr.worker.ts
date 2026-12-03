@@ -1,5 +1,5 @@
 /**
- * asr.worker.ts — Offline Streaming ASR Web Worker (sherpa-onnx WASM).
+ * asr.worker.ts - Offline Streaming ASR Web Worker (sherpa-onnx WASM).
  *
  * Zero-fetch Emscripten boot:
  *   1. Receives { glueJs, wasmBinary, encoder, decoder, joiner, tokens } via

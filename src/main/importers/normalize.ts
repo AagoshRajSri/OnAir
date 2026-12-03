@@ -1,5 +1,5 @@
 /**
- * normalizeText — applied to all imported content
+ * normalizeText - applied to all imported content
  * Steps:
  *  1. Normalize line endings (\r\n, \r → \n)
  *  2. Remove NUL characters (U+0000)

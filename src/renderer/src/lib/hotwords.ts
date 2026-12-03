@@ -1,5 +1,5 @@
 /**
- * hotwords.ts — Script-conditioned hotword extraction & sherpa-onnx token encoding.
+ * hotwords.ts - Script-conditioned hotword extraction & sherpa-onnx token encoding.
  *
  * Extracts domain vocabulary (proper nouns, acronyms, mixed-case identifiers,
  * and technical/rare long words) from the active teleprompter script, stripped

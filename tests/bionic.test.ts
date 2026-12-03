@@ -13,7 +13,7 @@ describe('Bionic tokenizer (M9)', () => {
   })
 
   it('preserves exact whitespace, punctuation, and newlines losslessly', () => {
-    const input = 'Fast reading, powered by OnAir!\n\nSecond paragraph — test.'
+    const input = 'Fast reading, powered by OnAir!\n\nSecond paragraph - test.'
     const segments = tokenizeBionic(input, 0.4)
     const reconstructed = segments.map((s) => (s.isWord ? s.bold + s.rest : s.text)).join('')
     expect(reconstructed).toBe(input)

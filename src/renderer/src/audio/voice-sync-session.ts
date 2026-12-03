@@ -1,5 +1,5 @@
 /**
- * voice-sync-session.ts — Lazy orchestrator connecting:
+ * voice-sync-session.ts - Lazy orchestrator connecting:
  *   VoiceCaptureController (M2) -> CrosstalkGate (M1/M2) -> Silero VAD Worker + RingBuffer/Hangover -> ASR Worker (M3) -> VoiceAligner (M1).
  *
  * Zero allocation when Voice-Sync is OFF. Full teardown on stop() or beforeunload.
@@ -471,7 +471,7 @@ export class VoiceSyncSession {
 
           if (!item.gateOpen) {
             if (this.vadHangover.getState() === 'silence') {
-              // Not in an utterance — feed false so pre-speech ring buffer stays silent
+              // Not in an utterance, feed false so pre-speech ring buffer stays silent
               this.vadHangover.processFrame(samples, false)
               this.pausedGateFrames = 0
             } else {
