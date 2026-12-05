@@ -62,7 +62,7 @@ jobs:
         run: |
           # Runner uses npm ci + package-lock.json; hide pnpm-lock.yaml so electron-builder uses npm instead of pnpm.cmd
           Remove-Item pnpm-lock.yaml -ErrorAction SilentlyContinue
-          npx electron-builder --win
+          npx electron-builder --win --publish never
 
       - name: Verify bundle & packaging invariants
         shell: pwsh
