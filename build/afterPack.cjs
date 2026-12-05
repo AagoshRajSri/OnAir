@@ -46,6 +46,27 @@ exports.default = async function afterPack(context) {
       archive = findWinCodeSignArchive(cacheRoot)
     }
 
+    if (!archive) {
+      fs.mkdirSync(cacheRoot, { recursive: true })
+      const downloaded7z = path.join(cacheRoot, 'winCodeSign-2.6.0.7z')
+      try {
+        execFileSync(
+          'curl.exe',
+          [
+            '-fsSL',
+            '-L',
+            'https://github.com/electron-userland/electron-builder-binaries/releases/download/winCodeSign-2.6.0/winCodeSign-2.6.0.7z',
+            '-o',
+            downloaded7z
+          ],
+          { stdio: 'inherit' }
+        )
+        if (fs.existsSync(downloaded7z)) archive = downloaded7z
+      } catch {
+        /* ignore curl failure */
+      }
+    }
+
     if (archive) {
       fs.mkdirSync(toolDir, { recursive: true })
       execFileSync(sevenZip, ['e', archive, `-o${toolDir}`, 'rcedit-x64.exe', '-y'], {
