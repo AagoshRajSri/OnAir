@@ -1816,15 +1816,7 @@ export default function SettingsPanel({
               {asrProgress?.state === 'error' &&
                 asrProgress.error &&
                 (!asrProgress.tier || asrProgress.tier === info.tier) && (
-                  <p
-                    className="sp-conflict"
-                    style={{
-                      marginBottom: 6,
-                      textAlign: 'left',
-                      overflowWrap: 'anywhere',
-                      wordBreak: 'break-all'
-                    }}
-                  >
+                  <p className="sp-conflict sp-conflict-wrap" style={{ marginBottom: 6 }}>
                     {asrProgress.error}
                   </p>
                 )}
@@ -1937,16 +1929,7 @@ export default function SettingsPanel({
               </div>
 
               {info.tier === 'studio' && !isInstalled && studioPrecheckResult && !studioPrecheckResult.ok && (
-                <p
-                  className="sp-conflict"
-                  style={{
-                    marginTop: 6,
-                    marginBottom: 0,
-                    textAlign: 'left',
-                    overflowWrap: 'anywhere',
-                    wordBreak: 'break-word'
-                  }}
-                >
+                <p className="sp-conflict sp-conflict-wrap" style={{ marginTop: 6, marginBottom: 0 }}>
                   {studioPrecheckResult.reason}
                 </p>
               )}
@@ -1970,16 +1953,7 @@ export default function SettingsPanel({
                     </p>
                   )}
                   {benchmarkError?.tier === 'high-accuracy' && (
-                    <p
-                      className="sp-conflict"
-                      style={{
-                        marginTop: 4,
-                        marginBottom: 0,
-                        textAlign: 'left',
-                        overflowWrap: 'anywhere',
-                        wordBreak: 'break-all'
-                      }}
-                    >
+                    <p className="sp-conflict sp-conflict-wrap" style={{ marginTop: 4, marginBottom: 0 }}>
                       {benchmarkError.message}
                     </p>
                   )}
@@ -2045,16 +2019,7 @@ export default function SettingsPanel({
                     </p>
                   )}
                   {benchmarkError?.tier === 'studio' && (
-                    <p
-                      className="sp-conflict"
-                      style={{
-                        marginTop: 4,
-                        marginBottom: 0,
-                        textAlign: 'left',
-                        overflowWrap: 'anywhere',
-                        wordBreak: 'break-all'
-                      }}
-                    >
+                    <p className="sp-conflict sp-conflict-wrap" style={{ marginTop: 4, marginBottom: 0 }}>
                       {benchmarkError.message}
                     </p>
                   )}

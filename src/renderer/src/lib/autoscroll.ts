@@ -218,6 +218,13 @@ export class AutoScroller {
     this.speed = speed
   }
 
+  private decayVoiceVelocity(deltaSec: number): void {
+    this.voiceVelocityPxS *= Math.pow(VOICE_DECAY_RATE, deltaSec)
+    if (Math.abs(this.voiceVelocityPxS) < VOICE_VMIN_PX_S) {
+      this.voiceVelocityPxS = 0
+    }
+  }
+
   private tick = (timestamp: number): void => {
     if (!this.container || this.hoverPaused) return
 
@@ -286,17 +293,11 @@ export class AutoScroller {
           this.voiceVelocityPxS += (targetVel - this.voiceVelocityPxS) * alpha
         } else {
           // Within deadzone: exponential velocity decay toward 0
-          this.voiceVelocityPxS *= Math.pow(VOICE_DECAY_RATE, deltaSec)
-          if (Math.abs(this.voiceVelocityPxS) < VOICE_VMIN_PX_S) {
-            this.voiceVelocityPxS = 0
-          }
+          this.decayVoiceVelocity(deltaSec)
         }
       } else {
         // Cooling down or no target: exponential velocity decay without stale derivative kick
-        this.voiceVelocityPxS *= Math.pow(VOICE_DECAY_RATE, deltaSec)
-        if (Math.abs(this.voiceVelocityPxS) < VOICE_VMIN_PX_S) {
-          this.voiceVelocityPxS = 0
-        }
+        this.decayVoiceVelocity(deltaSec)
       }
 
       // Apply PD velocity using sub-pixel voicePos accumulator to avoid integer scrollTop stalling

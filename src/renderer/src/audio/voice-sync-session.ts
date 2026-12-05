@@ -487,6 +487,26 @@ export class VoiceSyncSession {
   private vadIgnoreCount = 0
   private pausedGateFrames = 0
 
+  private readonly recycleBuffer = (buf: Float32Array): void => {
+    this.capture?.recycleFrameBuffer?.(buf)
+  }
+
+  private handleTranscriptUpdate(text: string, isEndpoint: boolean): void {
+    if (!this.active || !this.aligner) return
+    this.options?.onPartial?.(text)
+    const prev = this.aligner.getAnchorWordIndex()
+    if (isEndpoint) {
+      this.aligner.processEndpoint(text)
+    } else {
+      this.aligner.processPartial(text)
+    }
+    const next = this.aligner.getAnchorWordIndex()
+    if (next !== prev) {
+      this.wasCoasting = false
+      this.options?.onAnchorChange?.(next, this.aligner.getScriptWordCount())
+    }
+  }
+
   async start(options: VoiceSyncSessionOptions): Promise<{ loopbackActive: boolean }> {
     await this.stop()
     const myEpoch = ++this.epoch
@@ -572,24 +592,8 @@ export class VoiceSyncSession {
             return
           }
           if (!this.active || !this.aligner) return
-          if (msg.type === 'partial' && msg.text) {
-            this.options?.onPartial?.(msg.text)
-            const prev = this.aligner.getAnchorWordIndex()
-            this.aligner.processPartial(msg.text)
-            const next = this.aligner.getAnchorWordIndex()
-            if (next !== prev) {
-              this.wasCoasting = false
-              this.options?.onAnchorChange?.(next, this.aligner.getScriptWordCount())
-            }
-          } else if (msg.type === 'endpoint' && msg.text) {
-            this.options?.onPartial?.(msg.text)
-            const prev = this.aligner.getAnchorWordIndex()
-            this.aligner.processEndpoint(msg.text)
-            const next = this.aligner.getAnchorWordIndex()
-            if (next !== prev) {
-              this.wasCoasting = false
-              this.options?.onAnchorChange?.(next, this.aligner.getScriptWordCount())
-            }
+          if ((msg.type === 'partial' || msg.type === 'endpoint') && msg.text) {
+            this.handleTranscriptUpdate(msg.text, msg.type === 'endpoint')
           }
         },
         (fatalErr) => {
@@ -663,7 +667,7 @@ export class VoiceSyncSession {
             this.updateInterpolation(this.lastVadSpeaking, gateOpen)
             if (!gateOpen) return
             this.forwardedSamples += pcm16k.length
-            this.backend.sendAudio(pcm16k, (buf) => this.capture?.recycleFrameBuffer?.(buf))
+            this.backend.sendAudio(pcm16k, this.recycleBuffer)
           }
 
           if (IS_DEV && this.capturedFrames % DEV_LOG_EVERY_FRAMES === 0) {
@@ -815,7 +819,7 @@ export class VoiceSyncSession {
 
           for (const frame of step.forward) {
             this.forwardedSamples += frame.length
-            this.backend.sendAudio(frame, (buf) => this.capture?.recycleFrameBuffer?.(buf))
+            this.backend.sendAudio(frame, this.recycleBuffer)
           }
           if (step.endpoint) {
             this.backend.flush(this.asrEpoch)
