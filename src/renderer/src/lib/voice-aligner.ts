@@ -516,6 +516,11 @@ interface VoiceAlignerConfig {
    */
   minHitsToAdvance?: number
   /**
+   * Maximum inter-chunk speaking-rate coast duration in milliseconds.
+   * WASM tiers default to 450 ms; 560 ms Studio cadence uses 650 ms.
+   */
+  coastCapMs?: number
+  /**
    * Number of tail tokens in a cumulative partial that may still revise before
    * the endpoint event. Immediate next words (+1..+3, >=0.85) advance smoothly;
    * larger jumps (+4..+lookahead) require >= 2 hits.
@@ -554,6 +559,7 @@ export class VoiceAligner {
   private minHitsOverride: number | undefined
   private minHits: number
   private readonly tailUnstable: number
+  private readonly coastCapMs: number
 
   // Per-utterance state, reset by processEndpoint(), NOT by appendScript()/setScript()
   private prevPartialTokens: string[] = []
@@ -582,6 +588,7 @@ export class VoiceAligner {
     this.minHitsOverride = config.minHitsToAdvance
     this.minHits = this._computeMinHits()
     this.tailUnstable = config.tailUnstableTokens ?? 2
+    this.coastCapMs = config.coastCapMs ?? COAST_CAP_MS
   }
 
   private _computeMinHits(): number {
@@ -783,7 +790,7 @@ export class VoiceAligner {
     }
 
     const elapsedMs = Math.max(0, nowMs - this.lastConfirmedAdvanceMs)
-    if (elapsedMs > COAST_CAP_MS) {
+    if (elapsedMs > this.coastCapMs) {
       return {
         targetWordIndex: Math.min(maxIdx, this.anchorWordIndex + this.coastedOffsetWords),
         coasting: false,

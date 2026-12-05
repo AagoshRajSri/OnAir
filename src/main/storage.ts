@@ -144,7 +144,11 @@ const VALID_TEXT_ALIGNS = new Set<Settings['textAlign']>(['left', 'center', 'rig
 const VALID_TOOLBAR_MODES = new Set<Settings['toolbarMode']>(['hover', 'always', 'minimal'])
 const VALID_TRANSITIONS = new Set<Settings['uiTransitionSpeed']>(['none', 'fast', 'normal', 'slow'])
 const VALID_ACOUSTIC_MODES = new Set<Settings['voiceAcousticMode']>(['auto', 'earphones', 'speakers'])
-const VALID_MODEL_TIERS = new Set<Settings['voiceModelTier']>(['standard', 'high-accuracy'])
+const VALID_MODEL_TIERS = new Set<Settings['voiceModelTier']>([
+  'standard',
+  'high-accuracy',
+  'studio'
+])
 const VALID_SESSION_SOURCES = new Set<Session['source']>([
   'typed',
   'clipboard-hotkey',
@@ -168,7 +172,14 @@ function clampBenchmark(val: unknown): Settings['voiceHighAccuracyBenchmark'] {
   const p95 = typeof val.p95ChunkMs === 'number' && Number.isFinite(val.p95ChunkMs) ? Math.max(0, val.p95ChunkMs) : null
   const testedAt = typeof val.testedAt === 'number' && Number.isFinite(val.testedAt) ? Math.round(val.testedAt) : null
   if (rtf === null || p95 === null || testedAt === null || typeof val.passed !== 'boolean') return null
-  return { rtf, p95ChunkMs: p95, passed: val.passed, testedAt }
+  const out: NonNullable<Settings['voiceHighAccuracyBenchmark']> = { rtf, p95ChunkMs: p95, passed: val.passed, testedAt }
+  if (typeof val.loadedRtf === 'number' && Number.isFinite(val.loadedRtf)) {
+    out.loadedRtf = Math.max(0, val.loadedRtf)
+  }
+  if (typeof val.freeMemMb === 'number' && Number.isFinite(val.freeMemMb)) {
+    out.freeMemMb = Math.max(0, Math.round(val.freeMemMb))
+  }
+  return out
 }
 
 function clampSettings(s: Partial<Settings> & Record<string, unknown>): Settings {
@@ -319,6 +330,7 @@ function clampSettings(s: Partial<Settings> & Record<string, unknown>): Settings
     voiceBrowserDspEnabled: s.voiceBrowserDspEnabled !== false,
     voiceModelTier,
     voiceHighAccuracyBenchmark: clampBenchmark(s.voiceHighAccuracyBenchmark),
+    voiceStudioBenchmark: clampBenchmark(s.voiceStudioBenchmark),
     shortcuts: cleanShortcuts
   }
 }

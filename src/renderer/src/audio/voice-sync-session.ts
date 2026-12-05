@@ -1,12 +1,15 @@
 /**
  * voice-sync-session.ts - Lazy orchestrator connecting:
- *   VoiceCaptureController (M2) -> CrosstalkGate (M1/M2) -> Silero VAD Worker + RingBuffer/Hangover -> ASR Worker (M3) -> VoiceAligner (M1).
+ *   VoiceCaptureController (M2) -> CrosstalkGate (M1/M2) -> Silero VAD Worker + RingBuffer/Hangover -> ASR Backend (WASM Worker or Studio Sidecar) -> VoiceAligner (M1).
  *
  * Zero allocation when Voice-Sync is OFF. Full teardown on stop() or beforeunload.
  */
 
 import type {
   AsrAssetsPayload,
+  StudioOverloadPayload,
+  StudioPaths,
+  StudioSessionStartResult,
   VadAssetsPayload,
   VoiceAcousticMode,
   VoiceModelTier
@@ -41,6 +44,36 @@ export interface CaptureControllerLike {
   isActive(): boolean
 }
 
+export interface StudioPortLike {
+  onmessage: ((ev: MessageEvent) => void) | null
+  onmessageerror?: ((ev: MessageEvent) => void) | null
+  postMessage(message: unknown): void
+  start?: () => void
+  close?: () => void
+}
+
+export interface AsrBackendEvent {
+  type: 'partial' | 'endpoint' | 'error'
+  text?: string
+  error?: string
+  epoch?: number
+}
+
+export interface AsrBackend {
+  readonly supportsHotwords: boolean
+  boot(
+    bootTimeoutMs: number,
+    initEpoch: number,
+    onEvent: (ev: AsrBackendEvent) => void,
+    onFatal: (error: string) => void
+  ): Promise<void>
+  sendAudio(samples: Float32Array, recycle?: (buf: Float32Array) => void): void
+  flush(epoch: number): void
+  reset(epoch: number): void
+  setHotwords?(hotwords: string[], epoch: number): void
+  dispose(): Promise<void>
+}
+
 export interface VoiceSyncSessionOptions {
   scriptText: string
   micDeviceId?: string
@@ -55,13 +88,22 @@ export interface VoiceSyncSessionOptions {
   onPartial?: (text: string) => void
   onLevels?: (micRms: number, loopbackRms: number, gateOpen: boolean) => void
   onLoopbackDegraded?: (reason: string) => void
+  onOverload?: (payload: StudioOverloadPayload) => void
   onError?: (error: string) => void
   bootTimeoutMs?: number
   createWorker?: () => WorkerLike
   createVadWorker?: () => VadWorkerLike
   createCapture?: () => CaptureControllerLike
+  createStudioBackend?: () => AsrBackend
+  startStudioSession?: () => Promise<StudioSessionStartResult>
+  stopStudioSession?: () => Promise<void>
   loadAssets?: (modelTier?: VoiceModelTier) => Promise<
-    | { ok: true; assets: AsrAssetsPayload; vadAssets?: VadAssetsPayload }
+    | {
+        ok: true
+        assets?: AsrAssetsPayload
+        vadAssets?: VadAssetsPayload
+        studioPaths?: StudioPaths
+      }
     | { ok: false; error: string }
   >
 }
@@ -86,13 +128,345 @@ const DEV_LOG_EVERY_FRAMES = 160 // ~5.1 s at 512 samples/frame
 const IS_DEV = Boolean((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV)
 // ~1.44 s at 32 ms/frame before a mid-utterance CrosstalkGate block flushes ASR
 const GATE_SUSTAINED_FLUSH_WINDOWS = 45
+const DEFAULT_WASM_BOOT_TIMEOUT_MS = 8000
+const DEFAULT_STUDIO_BOOT_TIMEOUT_MS = 25000
+const STUDIO_COAST_CAP_MS = 650
+
+class WasmWorkerBackend implements AsrBackend {
+  readonly supportsHotwords = true
+  private worker: WorkerLike | null = null
+  private abortBoot: (() => void) | null = null
+
+  constructor(
+    private readonly workerFactory: () => WorkerLike,
+    private readonly assets: AsrAssetsPayload,
+    private readonly hotwords: string[]
+  ) {}
+
+  boot(
+    bootTimeoutMs: number,
+    initEpoch: number,
+    onEvent: (ev: AsrBackendEvent) => void,
+    onFatal: (error: string) => void
+  ): Promise<void> {
+    const worker = this.workerFactory()
+    this.worker = worker
+
+    return new Promise<void>((resolve, reject) => {
+      let settled = false
+      const bootTimer = setTimeout(() => {
+        if (!settled) {
+          settled = true
+          this.abortBoot = null
+          reject(new Error(`ASR worker boot timed out after ${(bootTimeoutMs / 1000).toFixed(1)}s`))
+        }
+      }, bootTimeoutMs)
+
+      const finishResolve = (): void => {
+        if (settled) return
+        settled = true
+        this.abortBoot = null
+        clearTimeout(bootTimer)
+        resolve()
+      }
+
+      const finishReject = (err: Error): void => {
+        if (settled) return
+        settled = true
+        this.abortBoot = null
+        clearTimeout(bootTimer)
+        reject(err)
+      }
+
+      this.abortBoot = () => finishReject(new Error('ASR worker boot cancelled'))
+
+      worker.onmessage = (ev: MessageEvent<AsrWorkerOutMessage>) => {
+        const msg = ev.data
+        if (!msg) return
+        if (msg.type === 'ready') {
+          finishResolve()
+          return
+        }
+        if (msg.type === 'error') {
+          if (!settled) {
+            finishReject(new Error(msg.error))
+          } else {
+            onEvent({ type: 'error', error: msg.error, epoch: msg.epoch })
+          }
+          return
+        }
+        if (msg.type === 'partial' || msg.type === 'endpoint') {
+          onEvent({ type: msg.type, text: msg.text, epoch: msg.epoch })
+        }
+      }
+
+      worker.onerror = (err: ErrorEvent) => {
+        const message = err?.message || 'ASR worker crashed'
+        if (!settled) finishReject(new Error(message))
+        else onFatal(message)
+      }
+
+      worker.onmessageerror = () => {
+        const message = 'ASR worker message deserialization failed'
+        if (!settled) finishReject(new Error(message))
+        else onFatal(message)
+      }
+
+      const transfer: Transferable[] = [
+        this.assets.glueJs.buffer,
+        this.assets.wasmBinary.buffer,
+        this.assets.encoder.buffer,
+        this.assets.decoder.buffer,
+        this.assets.joiner.buffer,
+        this.assets.tokens.buffer
+      ]
+      try {
+        worker.postMessage(
+          { type: 'init', assets: this.assets, hotwords: this.hotwords, epoch: initEpoch },
+          transfer
+        )
+      } catch (err) {
+        finishReject(err instanceof Error ? err : new Error('Failed to post ASR worker init'))
+      }
+    })
+  }
+
+  sendAudio(samples: Float32Array): void {
+    this.worker?.postMessage({ type: 'audio', samples }, [samples.buffer])
+  }
+
+  flush(epoch: number): void {
+    this.worker?.postMessage({ type: 'flush', epoch })
+  }
+
+  reset(epoch: number): void {
+    this.worker?.postMessage({ type: 'reset', epoch })
+  }
+
+  setHotwords(hotwords: string[], epoch: number): void {
+    this.worker?.postMessage({ type: 'set_hotwords', hotwords, epoch })
+  }
+
+  async dispose(): Promise<void> {
+    this.abortBoot?.()
+    this.abortBoot = null
+    if (this.worker) {
+      try {
+        this.worker.postMessage({ type: 'dispose' })
+      } catch {
+        /* ignore */
+      }
+      this.worker.onmessage = null
+      this.worker.onerror = null
+      this.worker.onmessageerror = null
+      this.worker.terminate()
+      this.worker = null
+    }
+  }
+}
+
+export class StudioSidecarBackend implements AsrBackend {
+  readonly supportsHotwords = false
+  private port: StudioPortLike | null = null
+  private abortBoot: (() => void) | null = null
+  private offOverload: (() => void) | null = null
+  private disposed = false
+
+  constructor(
+    private readonly startSession: () => Promise<StudioSessionStartResult>,
+    private readonly stopSession: () => Promise<void>,
+    private readonly onOverload?: (payload: StudioOverloadPayload) => void,
+    private readonly subscribeOverload?: (cb: (payload: StudioOverloadPayload) => void) => () => void
+  ) {}
+
+  async boot(
+    bootTimeoutMs: number,
+    initEpoch: number,
+    onEvent: (ev: AsrBackendEvent) => void,
+    onFatal: (error: string) => void
+  ): Promise<void> {
+    this.disposed = false
+    const bufferedPorts = new Map<string, StudioPortLike>()
+    let expectedToken: string | null = null
+    let portListener: ((ev: MessageEvent) => void) | null = null
+    let resolvePort!: (port: StudioPortLike) => void
+    let rejectPort!: (err: Error) => void
+
+    const portPromise = new Promise<StudioPortLike>((res, rej) => {
+      resolvePort = res
+      rejectPort = rej
+    })
+
+    const cleanupPortWaiter = (): void => {
+      if (portListener && typeof window !== 'undefined') {
+        window.removeEventListener('message', portListener)
+      }
+      portListener = null
+      for (const unused of bufferedPorts.values()) {
+        try { unused.close?.() } catch { /* ignore */ }
+      }
+      bufferedPorts.clear()
+    }
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      portListener = (ev: MessageEvent) => {
+        if (ev.source !== window) return
+        const data = ev.data as { type?: unknown; token?: unknown } | null
+        if (!data || data.type !== 'onair:studio-port' || typeof data.token !== 'string') return
+        const incoming = ev.ports?.[0] as unknown as StudioPortLike | undefined
+        if (!incoming) return
+        if (expectedToken && data.token === expectedToken) {
+          cleanupPortWaiter()
+          resolvePort(incoming)
+        } else {
+          bufferedPorts.set(data.token, incoming)
+        }
+      }
+      window.addEventListener('message', portListener)
+    }
+
+    if (this.subscribeOverload && this.onOverload) {
+      this.offOverload = this.subscribeOverload((payload) => {
+        if (!this.disposed) this.onOverload?.(payload)
+      })
+    }
+
+    let bootTimer: ReturnType<typeof setTimeout> | null = null
+    let settled = false
+
+    const finishFail = (err: Error): void => {
+      if (settled) return
+      settled = true
+      this.abortBoot = null
+      if (bootTimer) clearTimeout(bootTimer)
+      cleanupPortWaiter()
+      rejectPort(err)
+    }
+
+    this.abortBoot = () => finishFail(new Error('Studio engine boot cancelled'))
+    bootTimer = setTimeout(() => {
+      finishFail(new Error(`Studio engine boot timed out after ${(bootTimeoutMs / 1000).toFixed(1)}s`))
+    }, bootTimeoutMs)
+
+    try {
+      const started = await this.startSession()
+      if (this.disposed) {
+        const err = new Error('Studio engine boot cancelled')
+        finishFail(err)
+        await portPromise.catch(() => {})
+        throw err
+      }
+      if (!started.ok) {
+        const err = new Error(started.error)
+        finishFail(err)
+        await portPromise.catch(() => {})
+        throw err
+      }
+
+      expectedToken = started.token
+      const alreadyBuffered = bufferedPorts.get(started.token)
+      if (alreadyBuffered) {
+        bufferedPorts.delete(started.token)
+        cleanupPortWaiter()
+        settled = true
+        clearTimeout(bootTimer)
+        resolvePort(alreadyBuffered)
+      }
+
+      const port = await portPromise
+      settled = true
+      this.abortBoot = null
+      clearTimeout(bootTimer)
+      if (this.disposed) {
+        try { port.close?.() } catch { /* ignore */ }
+        throw new Error('Studio engine boot cancelled')
+      }
+
+      this.port = port
+      port.onmessage = (ev: MessageEvent) => {
+        const msg = ev.data as
+          | {
+              type?: string
+              text?: string
+              error?: string
+              epoch?: number
+              rollingRtf?: number
+              p95DecodeMs?: number
+              queuedAudioMs?: number
+            }
+          | null
+        if (!msg || this.disposed) return
+        if (msg.type === 'partial' || msg.type === 'endpoint') {
+          onEvent({ type: msg.type, text: msg.text ?? '', epoch: msg.epoch })
+        } else if (msg.type === 'overload') {
+          this.onOverload?.({
+            rollingRtf: msg.rollingRtf ?? 0,
+            p95DecodeMs: msg.p95DecodeMs ?? 0,
+            queuedAudioMs: msg.queuedAudioMs ?? 0
+          })
+        } else if (msg.type === 'error') {
+          onFatal(msg.error || 'Studio inference error')
+        }
+      }
+      port.onmessageerror = () => {
+        onFatal('Studio MessagePort deserialization failed')
+      }
+      port.start?.()
+      port.postMessage({ type: 'reset', epoch: initEpoch })
+    } catch (err) {
+      finishFail(err instanceof Error ? err : new Error('Failed to start Studio engine'))
+      throw err
+    }
+  }
+
+  sendAudio(samples: Float32Array, recycle?: (buf: Float32Array) => void): void {
+    try {
+      this.port?.postMessage({ type: 'audio', samples })
+    } finally {
+      // Cross-process MessagePort clones rather than detaches; always recycle pooled buffer back to AudioWorklet
+      recycle?.(samples)
+    }
+  }
+
+  flush(epoch: number): void {
+    this.port?.postMessage({ type: 'flush', epoch })
+  }
+
+  reset(epoch: number): void {
+    this.port?.postMessage({ type: 'reset', epoch })
+  }
+
+  async dispose(): Promise<void> {
+    this.disposed = true
+    this.abortBoot?.()
+    this.abortBoot = null
+    this.offOverload?.()
+    this.offOverload = null
+    if (this.port) {
+      try {
+        this.port.postMessage({ type: 'dispose' })
+      } catch {
+        /* ignore */
+      }
+      this.port.onmessage = null
+      this.port.onmessageerror = null
+      try {
+        this.port.close?.()
+      } catch {
+        /* ignore */
+      }
+      this.port = null
+    }
+    await this.stopSession().catch(() => {})
+  }
+}
 
 export class VoiceSyncSession {
   private active = false
-  private workerReady = false
+  private backendReady = false
   private vadReady = false
   private capture: CaptureControllerLike | null = null
-  private worker: WorkerLike | null = null
+  private backend: AsrBackend | null = null
   private vadWorker: VadWorkerLike | null = null
   private aligner: VoiceAligner | null = null
   private vadHangover = new VadHangover()
@@ -107,7 +481,7 @@ export class VoiceSyncSession {
   private options: VoiceSyncSessionOptions | null = null
   private unloadHandler: (() => void) | null = null
   private stopInFlight: Promise<void> | null = null
-  private activeBootAbort: (() => void) | null = null
+  private activeVadBootAbort: (() => void) | null = null
   private epoch = 0
   private asrEpoch = 0
   private vadIgnoreCount = 0
@@ -127,9 +501,10 @@ export class VoiceSyncSession {
     this.forwardedSamples = 0
     this.capturedFrames = 0
 
+    const tier: VoiceModelTier = options.modelTier ?? 'standard'
     const loadAssetsFn =
-      options.loadAssets ?? ((tier) => window.api.asrLoadAssets(tier ?? 'standard'))
-    const assetsResult = await loadAssetsFn(options.modelTier)
+      options.loadAssets ?? ((t) => window.api.asrLoadAssets(t ?? 'standard'))
+    const assetsResult = await loadAssetsFn(tier)
     if (myEpoch !== this.epoch) {
       return { loopbackActive: false }
     }
@@ -140,25 +515,95 @@ export class VoiceSyncSession {
     const acousticMode = options.acousticMode ?? 'auto'
     const aligner = new VoiceAligner({
       acousticMode,
-      lookaheadWords: options.lookaheadWords ?? 16
+      lookaheadWords: options.lookaheadWords ?? 16,
+      ...(tier === 'studio' ? { coastCapMs: STUDIO_COAST_CAP_MS } : {})
     })
     aligner.setScript(options.scriptText)
     this.aligner = aligner
 
-    const bootTimeoutMs = options.bootTimeoutMs ?? 8000
-    const worker = (options.createWorker ?? defaultCreateWorker)()
-    this.worker = worker
-    const initialHotwords = extractScriptHotwords(options.scriptText)
-    this.currentHotwordsKey = initialHotwords.join('\n')
+    let backend: AsrBackend
+    let initialHotwords: string[] = []
+    if (tier === 'studio') {
+      backend = (options.createStudioBackend ??
+        (() =>
+          new StudioSidecarBackend(
+            options.startStudioSession ?? (() => window.api.studioSessionStart()),
+            options.stopStudioSession ?? (() => window.api.studioSessionStop()),
+            options.onOverload,
+            (cb) => window.api?.onStudioOverload?.(cb) ?? (() => {})
+          )))()
+      this.currentHotwordsKey = ''
+    } else {
+      if (!assetsResult.assets) {
+        throw new Error('WASM ASR assets unavailable')
+      }
+      initialHotwords = extractScriptHotwords(options.scriptText)
+      this.currentHotwordsKey = initialHotwords.join('\n')
+      backend = new WasmWorkerBackend(
+        options.createWorker ?? defaultCreateWorker,
+        assetsResult.assets,
+        initialHotwords
+      )
+    }
+
+    this.backend = backend
     this.lastVadSpeaking = false
     this.wasCoasting = false
 
+    const bootTimeoutMs =
+      options.bootTimeoutMs ??
+      (tier === 'studio' ? DEFAULT_STUDIO_BOOT_TIMEOUT_MS : DEFAULT_WASM_BOOT_TIMEOUT_MS)
+    const initEpoch = ++this.asrEpoch
+
     try {
-      await this.bootAsrWorker(worker, assetsResult.assets, initialHotwords, bootTimeoutMs)
+      await backend.boot(
+        bootTimeoutMs,
+        initEpoch,
+        (msg) => {
+          if (
+            typeof msg.epoch === 'number' &&
+            msg.epoch !== this.asrEpoch
+          ) {
+            return
+          }
+          if (msg.type === 'error') {
+            this.backendReady = false
+            this.options?.onError?.(msg.error || 'ASR engine error')
+            return
+          }
+          if (!this.active || !this.aligner) return
+          if (msg.type === 'partial' && msg.text) {
+            this.options?.onPartial?.(msg.text)
+            const prev = this.aligner.getAnchorWordIndex()
+            this.aligner.processPartial(msg.text)
+            const next = this.aligner.getAnchorWordIndex()
+            if (next !== prev) {
+              this.wasCoasting = false
+              this.options?.onAnchorChange?.(next, this.aligner.getScriptWordCount())
+            }
+          } else if (msg.type === 'endpoint' && msg.text) {
+            this.options?.onPartial?.(msg.text)
+            const prev = this.aligner.getAnchorWordIndex()
+            this.aligner.processEndpoint(msg.text)
+            const next = this.aligner.getAnchorWordIndex()
+            if (next !== prev) {
+              this.wasCoasting = false
+              this.options?.onAnchorChange?.(next, this.aligner.getScriptWordCount())
+            }
+          }
+        },
+        (fatalErr) => {
+          this.backendReady = false
+          this.options?.onError?.(fatalErr)
+        }
+      )
+
       if (myEpoch !== this.epoch) {
         await this.stop()
         return { loopbackActive: false }
       }
+      this.backendReady = true
+
       if (assetsResult.vadAssets) {
         const vadWorker = (options.createVadWorker ?? defaultCreateVadWorker)()
         this.vadWorker = vadWorker
@@ -197,7 +642,7 @@ export class VoiceSyncSession {
           options.onLoopbackDegraded?.(reason)
         },
         onFrame: (pcm16k, gateOpen, _micRms, loopbackRms, loopbackActive) => {
-          if (!this.active || myEpoch !== this.epoch || !this.workerReady || !this.worker) return
+          if (!this.active || myEpoch !== this.epoch || !this.backendReady || !this.backend) return
           const isLoopbackLive = loopbackActive ?? loopbackRms > 0.012
           this.aligner?.setLoopbackActive(isLoopbackLive)
           this.capturedSamples += pcm16k.length
@@ -218,7 +663,7 @@ export class VoiceSyncSession {
             this.updateInterpolation(this.lastVadSpeaking, gateOpen)
             if (!gateOpen) return
             this.forwardedSamples += pcm16k.length
-            this.worker.postMessage({ type: 'audio', samples: pcm16k }, [pcm16k.buffer])
+            this.backend.sendAudio(pcm16k, (buf) => this.capture?.recycleFrameBuffer?.(buf))
           }
 
           if (IS_DEV && this.capturedFrames % DEV_LOG_EVERY_FRAMES === 0) {
@@ -252,129 +697,6 @@ export class VoiceSyncSession {
     }
   }
 
-  private bootAsrWorker(
-    worker: WorkerLike,
-    assets: AsrAssetsPayload,
-    hotwords: string[],
-    bootTimeoutMs: number
-  ): Promise<void> {
-    return new Promise<void>((resolve, reject) => {
-      let settled = false
-      const bootTimer = setTimeout(() => {
-        if (!settled) {
-          settled = true
-          this.activeBootAbort = null
-          reject(new Error(`ASR worker boot timed out after ${(bootTimeoutMs / 1000).toFixed(1)}s`))
-        }
-      }, bootTimeoutMs)
-
-      const finishResolve = (): void => {
-        if (settled) return
-        settled = true
-        this.activeBootAbort = null
-        clearTimeout(bootTimer)
-        resolve()
-      }
-
-      const finishReject = (err: Error): void => {
-        if (settled) return
-        settled = true
-        this.activeBootAbort = null
-        clearTimeout(bootTimer)
-        reject(err)
-      }
-
-      this.activeBootAbort = () => {
-        finishReject(new Error('ASR worker boot cancelled'))
-      }
-
-      worker.onmessage = (ev: MessageEvent<AsrWorkerOutMessage>) => {
-        const msg = ev.data
-        if (!msg) return
-        if (
-          'epoch' in msg &&
-          typeof msg.epoch === 'number' &&
-          msg.epoch !== this.asrEpoch
-        ) {
-          return
-        }
-
-        if (msg.type === 'ready') {
-          this.workerReady = true
-          finishResolve()
-          return
-        }
-
-        if (msg.type === 'error') {
-          if (!settled) {
-            finishReject(new Error(msg.error))
-          } else {
-            this.workerReady = false
-            this.options?.onError?.(msg.error)
-          }
-          return
-        }
-
-        if (!this.active || !this.aligner) return
-
-        if (msg.type === 'partial') {
-          this.options?.onPartial?.(msg.text)
-          const prev = this.aligner.getAnchorWordIndex()
-          this.aligner.processPartial(msg.text)
-          const next = this.aligner.getAnchorWordIndex()
-          if (next !== prev) {
-            this.wasCoasting = false
-            this.options?.onAnchorChange?.(next, this.aligner.getScriptWordCount())
-          }
-        } else if (msg.type === 'endpoint') {
-          this.options?.onPartial?.(msg.text)
-          const prev = this.aligner.getAnchorWordIndex()
-          this.aligner.processEndpoint(msg.text)
-          const next = this.aligner.getAnchorWordIndex()
-          if (next !== prev) {
-            this.wasCoasting = false
-            this.options?.onAnchorChange?.(next, this.aligner.getScriptWordCount())
-          }
-        }
-      }
-
-      worker.onerror = (err: ErrorEvent) => {
-        const message = err?.message || 'ASR worker crashed'
-        if (!settled) {
-          finishReject(new Error(message))
-        } else {
-          this.workerReady = false
-          this.options?.onError?.(message)
-        }
-      }
-
-      worker.onmessageerror = () => {
-        const message = 'ASR worker message deserialization failed'
-        if (!settled) {
-          finishReject(new Error(message))
-        } else {
-          this.workerReady = false
-          this.options?.onError?.(message)
-        }
-      }
-
-      const transfer: Transferable[] = [
-        assets.glueJs.buffer,
-        assets.wasmBinary.buffer,
-        assets.encoder.buffer,
-        assets.decoder.buffer,
-        assets.joiner.buffer,
-        assets.tokens.buffer
-      ]
-      const initEpoch = ++this.asrEpoch
-      try {
-        worker.postMessage({ type: 'init', assets, hotwords, epoch: initEpoch }, transfer)
-      } catch (err) {
-        finishReject(err instanceof Error ? err : new Error('Failed to post ASR worker init'))
-      }
-    })
-  }
-
   private dequeueVadFrame(): PendingVadFrame | undefined {
     if (this.pendingVadHead >= this.pendingVadFrames.length) {
       return undefined
@@ -405,7 +727,7 @@ export class VoiceSyncSession {
       const bootTimer = setTimeout(() => {
         if (!settled) {
           settled = true
-          this.activeBootAbort = null
+          this.activeVadBootAbort = null
           reject(new Error(`VAD worker boot timed out after ${(bootTimeoutMs / 1000).toFixed(1)}s`))
         }
       }, bootTimeoutMs)
@@ -413,7 +735,7 @@ export class VoiceSyncSession {
       const finishResolve = (): void => {
         if (settled) return
         settled = true
-        this.activeBootAbort = null
+        this.activeVadBootAbort = null
         clearTimeout(bootTimer)
         resolve()
       }
@@ -421,12 +743,12 @@ export class VoiceSyncSession {
       const finishReject = (err: Error): void => {
         if (settled) return
         settled = true
-        this.activeBootAbort = null
+        this.activeVadBootAbort = null
         clearTimeout(bootTimer)
         reject(err)
       }
 
-      this.activeBootAbort = () => {
+      this.activeVadBootAbort = () => {
         finishReject(new Error('VAD worker boot cancelled'))
       }
 
@@ -451,7 +773,7 @@ export class VoiceSyncSession {
           return
         }
 
-        if (!this.active || !this.workerReady || !this.worker) return
+        if (!this.active || !this.backendReady || !this.backend) return
 
         if (msg.type === 'speech' || msg.type === 'silence') {
           if (this.vadIgnoreCount > 0) {
@@ -480,7 +802,7 @@ export class VoiceSyncSession {
               if (this.pausedGateFrames >= GATE_SUSTAINED_FLUSH_WINDOWS) {
                 this.vadHangover.reset()
                 this.pausedGateFrames = 0
-                this.worker.postMessage({ type: 'flush', epoch: this.asrEpoch })
+                this.backend.flush(this.asrEpoch)
               } else {
                 this.capture?.recycleFrameBuffer?.(samples)
               }
@@ -493,10 +815,10 @@ export class VoiceSyncSession {
 
           for (const frame of step.forward) {
             this.forwardedSamples += frame.length
-            this.worker.postMessage({ type: 'audio', samples: frame }, [frame.buffer])
+            this.backend.sendAudio(frame, (buf) => this.capture?.recycleFrameBuffer?.(buf))
           }
           if (step.endpoint) {
-            this.worker.postMessage({ type: 'flush', epoch: this.asrEpoch })
+            this.backend.flush(this.asrEpoch)
           }
         }
       }
@@ -545,14 +867,18 @@ export class VoiceSyncSession {
     this.clearVadQueue()
     this.wasCoasting = false
     const msgEpoch = ++this.asrEpoch
-    const hotwords = extractScriptHotwords(text)
-    const key = hotwords.join('\n')
-    if (key !== this.currentHotwordsKey) {
-      this.currentHotwordsKey = key
-      this.worker?.postMessage({ type: 'set_hotwords', hotwords, epoch: msgEpoch })
-    } else {
-      this.worker?.postMessage({ type: 'reset', epoch: msgEpoch })
+    if (!this.backend) return
+
+    if (this.backend.supportsHotwords && this.backend.setHotwords) {
+      const hotwords = extractScriptHotwords(text)
+      const key = hotwords.join('\n')
+      if (key !== this.currentHotwordsKey) {
+        this.currentHotwordsKey = key
+        this.backend.setHotwords(hotwords, msgEpoch)
+        return
+      }
     }
+    this.backend.reset(msgEpoch)
   }
 
   appendScript(additionalText: string): void {
@@ -565,7 +891,7 @@ export class VoiceSyncSession {
     this.pausedGateFrames = 0
     // Bump ASR epoch and reset partial accumulator so pre-scroll words don't replay against the new window
     const msgEpoch = ++this.asrEpoch
-    this.worker?.postMessage({ type: 'reset', epoch: msgEpoch })
+    this.backend?.reset(msgEpoch)
   }
 
   getAnchorWordIndex(): number {
@@ -598,11 +924,11 @@ export class VoiceSyncSession {
       )
     }
 
-    this.activeBootAbort?.()
-    this.activeBootAbort = null
+    this.activeVadBootAbort?.()
+    this.activeVadBootAbort = null
 
     this.active = false
-    this.workerReady = false
+    this.backendReady = false
     this.vadReady = false
     this.lastVadSpeaking = false
     this.wasCoasting = false
@@ -639,17 +965,9 @@ export class VoiceSyncSession {
       this.vadWorker = null
     }
 
-    if (this.worker) {
-      try {
-        this.worker.postMessage({ type: 'dispose' })
-      } catch {
-        /* ignore */
-      }
-      this.worker.onmessage = null
-      this.worker.onerror = null
-      this.worker.onmessageerror = null
-      this.worker.terminate()
-      this.worker = null
+    if (this.backend) {
+      await this.backend.dispose().catch(() => {})
+      this.backend = null
     }
 
     this.aligner = null

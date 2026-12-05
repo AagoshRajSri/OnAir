@@ -41,8 +41,10 @@ export interface AsrBenchmarkRunOptions {
   audioDurationSec?: number
   timeoutMs?: number
   createWorker?: () => WorkerLike
+  runStudioBenchmark?: () => Promise<AsrTierBenchmarkResult>
+  cancelStudioBenchmark?: () => Promise<boolean> | boolean
   loadAssets?: (tier?: VoiceModelTier) => Promise<
-    | { ok: true; assets: AsrAssetsPayload; vadAssets?: VadAssetsPayload }
+    | { ok: true; assets?: AsrAssetsPayload; vadAssets?: VadAssetsPayload }
     | { ok: false; error: string }
   >
 }
@@ -57,12 +59,22 @@ export class AsrBenchmarkController {
   private runSeq = 0
   private rejectInFlight: ((err: Error) => void) | null = null
 
+  private cancelStudioFn: (() => Promise<boolean> | boolean) | null = null
+
   cancel(): void {
     this.runSeq++
     this.cancelled = true
     const reject = this.rejectInFlight
     this.rejectInFlight = null
     this.cleanupWorker()
+    if (this.cancelStudioFn) {
+      try {
+        void this.cancelStudioFn()
+      } catch {
+        /* ignore */
+      }
+      this.cancelStudioFn = null
+    }
     reject?.(new Error('Speed test cancelled'))
   }
 
@@ -87,6 +99,23 @@ export class AsrBenchmarkController {
     this.cancelled = false
 
     const tier = options.tier ?? 'high-accuracy'
+    if (tier === 'studio') {
+      const studioRunner = options.runStudioBenchmark ?? (() => window.api.asrStudioBenchmark())
+      this.cancelStudioFn =
+        options.cancelStudioBenchmark ?? (() => window.api?.asrStudioBenchmarkCancel?.() ?? false)
+      try {
+        const res = await studioRunner()
+        if (this.cancelled || seq !== this.runSeq) {
+          throw new Error('Speed test cancelled')
+        }
+        return res
+      } finally {
+        if (seq === this.runSeq) {
+          this.cancelStudioFn = null
+        }
+      }
+    }
+
     const audioDurationSec = options.audioDurationSec ?? 5
     const timeoutMs = options.timeoutMs ?? 20000
     const loadAssetsFn = options.loadAssets ?? ((t) => window.api.asrLoadAssets(t))
@@ -95,10 +124,11 @@ export class AsrBenchmarkController {
     if (this.cancelled || seq !== this.runSeq) {
       throw new Error('Speed test cancelled')
     }
-    if (!loaded.ok) {
-      throw new Error(loaded.error)
+    if (!loaded.ok || !loaded.assets) {
+      throw new Error(loaded.ok ? 'Missing WASM ASR assets' : loaded.error)
     }
 
+    const assets = loaded.assets
     const worker = (options.createWorker ?? defaultCreateWorker)()
     this.worker = worker
 
@@ -157,7 +187,6 @@ export class AsrBenchmarkController {
           finishReject(new Error(err?.message || 'ASR worker crashed during speed test'))
         }
 
-        const assets = loaded.assets
         const transfer: Transferable[] = [
           assets.glueJs.buffer,
           assets.wasmBinary.buffer,

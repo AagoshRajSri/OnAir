@@ -1,6 +1,6 @@
 {
   "name": "onair",
-  "version": "1.3.1",
+  "version": "1.4.0",
   "description": "OnAir - floating reader companion",
   "main": "./out/main/index.js",
   "author": "OnAir",
@@ -13,7 +13,8 @@
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p extension/tsconfig.json",
     "lint": "eslint src",
-    "test": "vitest run"
+    "test": "vitest run",
+    "verify:release": "node scripts/verify-release-gate.mjs"
   },
   "dependencies": {
     "electron-updater": "^6.8.11",

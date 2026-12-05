@@ -12,8 +12,12 @@ import {
 } from '../src/renderer/src/audio/voice-capture'
 import { VAD_HANGOVER_WINDOWS } from '../src/renderer/src/audio/vad-gate'
 import {
+  StudioSidecarBackend,
   VoiceSyncSession,
+  type AsrBackend,
+  type AsrBackendEvent,
   type CaptureControllerLike,
+  type StudioPortLike,
   type VadWorkerLike,
   type WorkerLike
 } from '../src/renderer/src/audio/voice-sync-session'
@@ -614,5 +618,154 @@ describe('VoiceSyncSession model tier switching & AsrBenchmarkController', () =>
     await expect(runPromise).rejects.toThrow('Speed test cancelled')
     expect(performance.now() - t0).toBeLessThan(500)
     expect(hangingWorker.terminated).toBe(true)
+  })
+
+  it('Studio mode skips set_hotwords, recycles pooled frame buffers after MessagePort clone, and propagates overload', async () => {
+    const recycledBuffers: Float32Array[] = []
+    class StudioMockCapture extends MockCapture {
+      recycleFrameBuffer(pcm16k: Float32Array): void {
+        recycledBuffers.push(pcm16k)
+      }
+    }
+
+    const postedToPort: unknown[] = []
+    let portClosed = false
+    let overloadCb: ((p: { rollingRtf: number; p95DecodeMs: number; queuedAudioMs: number }) => void) | null = null
+    const stopSpy = vi.fn(async () => {})
+    let eventCb: ((ev: AsrBackendEvent) => void) | null = null
+
+    const portMock: StudioPortLike = {
+      onmessage: null,
+      onmessageerror: null,
+      postMessage(msg: unknown) {
+        postedToPort.push(msg)
+      },
+      start: () => {},
+      close: () => {
+        portClosed = true
+      }
+    }
+
+    const fakeBackend: AsrBackend = {
+      supportsHotwords: false,
+      async boot(_t, initEpoch, onEvent) {
+        eventCb = onEvent
+        portMock.postMessage({ type: 'reset', epoch: initEpoch })
+      },
+      sendAudio(samples, recycle) {
+        portMock.postMessage({ type: 'audio', samples })
+        recycle?.(samples)
+      },
+      flush(epoch) {
+        portMock.postMessage({ type: 'flush', epoch })
+      },
+      reset(epoch) {
+        portMock.postMessage({ type: 'reset', epoch })
+      },
+      async dispose() {
+        portMock.close?.()
+        await stopSpy()
+      }
+    }
+
+    const capture = new StudioMockCapture()
+    const overloadEvents: Array<{ rollingRtf: number; p95DecodeMs: number }> = []
+    const session = new VoiceSyncSession()
+
+    await session.start({
+      modelTier: 'studio',
+      scriptText: 'alpha beta gamma delta epsilon',
+      acousticMode: 'earphones',
+      loadAssets: async () => ({
+        ok: true,
+        studioPaths: { runtimeDir: 'C:\\rt', modelDir: 'C:\\model' }
+      }),
+      createStudioBackend: () => {
+        overloadCb = (p) => overloadEvents.push(p)
+        return fakeBackend
+      },
+      createCapture: () => capture
+    })
+
+    const frame = new Float32Array(512)
+    capture.startedOpts?.onFrame?.(frame, true, 0.05, 0.001)
+    expect(recycledBuffers).toHaveLength(1)
+    expect(recycledBuffers[0]).toBe(frame)
+
+    // setScript must emit 'reset' and never 'set_hotwords'
+    session.setScript('OnAir AudioWorklet alpha beta')
+    expect(postedToPort.some((m) => (m as { type?: string }).type === 'set_hotwords')).toBe(false)
+    expect(postedToPort.filter((m) => (m as { type?: string }).type === 'reset').length).toBeGreaterThanOrEqual(2)
+
+    // Stale epoch is ignored, current epoch advances
+    const emitEvent = eventCb as ((ev: AsrBackendEvent) => void) | null
+    expect(emitEvent).not.toBeNull()
+    const resetMsgs = postedToPort.filter((m) => (m as { type?: string }).type === 'reset') as Array<{
+      epoch?: number
+    }>
+    const activeEpoch = resetMsgs.at(-1)?.epoch ?? 0
+    expect(activeEpoch).toBeGreaterThan(0)
+    emitEvent!({ type: 'partial', text: 'alpha', epoch: activeEpoch - 1 })
+    expect(session.getAnchorWordIndex()).toBe(0)
+    emitEvent!({ type: 'partial', text: 'OnAir AudioWorklet', epoch: activeEpoch })
+    expect(session.getAnchorWordIndex()).toBe(2)
+
+    // Test real StudioSidecarBackend MessagePort matching & recycleFrameBuffer directly
+    const overloadSpy = vi.fn()
+    let registeredOverloadCb: ((p: { rollingRtf: number; p95DecodeMs: number; queuedAudioMs: number }) => void) | null = null
+    const listeners = new Set<(ev: MessageEvent) => void>()
+    const fakeWin = {
+      addEventListener: (_type: string, fn: (ev: MessageEvent) => void) => listeners.add(fn),
+      removeEventListener: (_type: string, fn: (ev: MessageEvent) => void) => listeners.delete(fn)
+    }
+    vi.stubGlobal('window', fakeWin)
+    try {
+      const sidecar = new StudioSidecarBackend(
+        async () => {
+          // Simulate preload posting MessagePort with matching token and wrong source/token rejection
+          for (const fn of listeners) {
+            fn({ source: null, data: { type: 'onair:studio-port', token: 'tok-123' }, ports: [portMock] } as unknown as MessageEvent)
+            fn({ source: fakeWin, data: { type: 'onair:studio-port', token: 'tok-123' }, ports: [portMock] } as unknown as MessageEvent)
+          }
+          return { ok: true, token: 'tok-123' }
+        },
+        stopSpy,
+        overloadSpy,
+        (cb) => {
+          registeredOverloadCb = cb
+          return () => {
+            registeredOverloadCb = null
+          }
+        }
+      )
+      await sidecar.boot(1000, 7, () => {}, () => {})
+      const recycled2: Float32Array[] = []
+      const sampleBuf = new Float32Array(512)
+      sidecar.sendAudio(sampleBuf, (b) => recycled2.push(b))
+      expect(recycled2).toEqual([sampleBuf])
+      const triggerOverload = registeredOverloadCb as
+        | ((p: { rollingRtf: number; p95DecodeMs: number; queuedAudioMs: number }) => void)
+        | null
+      triggerOverload?.({ rollingRtf: 0.95, p95DecodeMs: 530, queuedAudioMs: 0 })
+      expect(overloadSpy).toHaveBeenCalledTimes(1)
+      await sidecar.dispose()
+
+      const failSidecar = new StudioSidecarBackend(
+        async () => ({ ok: false, error: 'Sidecar boot nope' }),
+        stopSpy,
+        overloadSpy,
+        () => () => {}
+      )
+      await expect(failSidecar.boot(1000, 7, () => {}, () => {})).rejects.toThrow('Sidecar boot nope')
+      expect(stopSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.unstubAllGlobals()
+    }
+
+    expect(overloadCb).not.toBeNull()
+
+    await session.stop()
+    expect(portClosed).toBe(true)
+    expect(stopSpy).toHaveBeenCalledTimes(2)
   })
 })

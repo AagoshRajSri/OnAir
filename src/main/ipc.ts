@@ -65,6 +65,13 @@ import {
   loadAsrAssets,
   startAsrDownload
 } from './asr-assets'
+import {
+  cancelStudioCallLoadBenchmark,
+  runStudioCallLoadBenchmark,
+  runStudioPrecheck,
+  startStudioSession,
+  stopStudioSession
+} from './voice-sidecar'
 
 const VALID_PROVIDERS: ReadonlySet<AIProviderId> = new Set([
   'ollama',
@@ -148,6 +155,13 @@ export function setupIpc(): void {
       } else {
         stopClipboardWatcher()
       }
+    }
+
+    if (
+      (patch.voiceSyncEnabled === false && !updated.voiceSyncEnabled) ||
+      (patch.voiceModelTier !== undefined && updated.voiceModelTier !== 'studio')
+    ) {
+      void stopStudioSession()
     }
 
     if (patch.shortcuts !== undefined) {
@@ -460,7 +474,7 @@ export function setupIpc(): void {
   })
 
   const parseTier = (tier?: unknown): VoiceModelTier =>
-    tier === 'high-accuracy' ? 'high-accuracy' : 'standard'
+    tier === 'studio' ? 'studio' : tier === 'high-accuracy' ? 'high-accuracy' : 'standard'
 
   ipcMain.handle(IPC.asrStatusGet, async (e, tier?: VoiceModelTier) => {
     assertAuthorizedSender(e)
@@ -485,5 +499,34 @@ export function setupIpc(): void {
   ipcMain.handle(IPC.asrLoadAssets, async (e, tier?: VoiceModelTier) => {
     assertAuthorizedSender(e)
     return loadAsrAssets(parseTier(tier))
+  })
+
+  ipcMain.handle(IPC.asrStudioPrecheck, async (e) => {
+    assertAuthorizedSender(e)
+    return runStudioPrecheck()
+  })
+
+  ipcMain.handle(IPC.asrStudioBenchmark, async (e) => {
+    assertAuthorizedSender(e)
+    return runStudioCallLoadBenchmark()
+  })
+
+  ipcMain.handle(IPC.asrStudioBenchmarkCancel, (e) => {
+    assertAuthorizedSender(e)
+    return cancelStudioCallLoadBenchmark()
+  })
+
+  ipcMain.handle(IPC.studioSessionStart, async (e) => {
+    assertAuthorizedSender(e)
+    const win = getMainWindow()
+    if (!win || win.isDestroyed()) {
+      return { ok: false, error: 'Window unavailable' }
+    }
+    return startStudioSession(win)
+  })
+
+  ipcMain.handle(IPC.studioSessionStop, async (e) => {
+    assertAuthorizedSender(e)
+    await stopStudioSession()
   })
 }

@@ -11,7 +11,7 @@ export type ReadingMode = 'flow' | 'rsvp' | 'bionic'
 
 export type VoiceAcousticMode = 'auto' | 'earphones' | 'speakers'
 
-export type VoiceModelTier = 'standard' | 'high-accuracy'
+export type VoiceModelTier = 'standard' | 'high-accuracy' | 'studio'
 
 export type AIProviderId = 'ollama' | 'openai' | 'anthropic' | 'gemini' | 'groq'
 
@@ -92,8 +92,9 @@ export interface Settings {
   voiceLookaheadWords: number     // 4–32
   voiceNlmsEnabled: boolean       // opt-in NLMS loopback bleed suppressor (Experimental)
   voiceBrowserDspEnabled: boolean // WebRTC NS/AGC (on by default for built-in mics; turn off for studio/USB mics)
-  voiceModelTier: VoiceModelTier  // 'standard' | 'high-accuracy' offline WASM streaming ASR tier
+  voiceModelTier: VoiceModelTier  // 'standard' | 'high-accuracy' | 'studio'
   voiceHighAccuracyBenchmark: AsrTierBenchmarkResult | null // one-time / manual speed test result for high-accuracy tier
+  voiceStudioBenchmark: AsrTierBenchmarkResult | null // two-stage call-load capability check for studio tier
   // ── Tabs & Clipboard ────────────────────────────────────────
   openLastSessionOnStartup: boolean // true = open last session on startup; false = start with a new tab
   openInNewTab: boolean      // open non-bridge imports in a new tab vs replace current
@@ -179,6 +180,7 @@ export const DEFAULT_SETTINGS: Settings = {
   voiceBrowserDspEnabled: true,
   voiceModelTier: 'standard',
   voiceHighAccuracyBenchmark: null,
+  voiceStudioBenchmark: null,
   // Tabs & Clipboard
   openLastSessionOnStartup: false,
   openInNewTab: true,
@@ -321,7 +323,14 @@ export const IPC = {
   asrDownloadCancel: 'asr:download-cancel',
   asrDeleteCache: 'asr:delete-cache',
   asrLoadAssets: 'asr:load-assets',
-  asrDownloadProgress: 'asr:download-progress'
+  asrDownloadProgress: 'asr:download-progress',
+  asrStudioPrecheck: 'asr:studio-precheck',
+  asrStudioBenchmark: 'asr:studio-benchmark',
+  asrStudioBenchmarkCancel: 'asr:studio-benchmark-cancel',
+  studioSessionStart: 'studio:session-start',
+  studioSessionStop: 'studio:session-stop',
+  studioPort: 'studio:port',
+  studioOverload: 'studio:overload'
 } as const
 
 export type UpdateState =
@@ -433,6 +442,34 @@ export interface AsrTierBenchmarkResult {
   rtf: number
   p95ChunkMs: number
   testedAt: number
+  loadedRtf?: number
+  freeMemMb?: number
+}
+
+export interface StudioPrecheckResult {
+  ok: boolean
+  reason?: string
+  arch: string
+  logicalCores: number
+  totalMemMb: number
+  freeMemMb: number
+  freeDiskMb: number | null
+  runtimeReady: boolean
+}
+
+export interface StudioPaths {
+  runtimeDir: string
+  modelDir: string
+}
+
+export type StudioSessionStartResult =
+  | { ok: true; token: string }
+  | { ok: false; error: string }
+
+export interface StudioOverloadPayload {
+  rollingRtf: number
+  p95DecodeMs: number
+  queuedAudioMs: number
 }
 
 export interface AsrTierStatus {
@@ -447,12 +484,14 @@ export interface AsrTierStatus {
 export interface AsrCacheStatus {
   installed: boolean
   vadInstalled?: boolean
+  runtimeInstalled?: boolean
   hasLegacyCache?: boolean
   legacyVersions?: string[]
   version: string
   tier?: VoiceModelTier
   totalBytes: number
   vadBytes?: number
+  runtimeBytes?: number
   tiers?: Record<VoiceModelTier, AsrTierStatus>
   downloading: boolean
   downloadingTier?: VoiceModelTier | null
@@ -476,5 +515,5 @@ export interface VadAssetsPayload {
 }
 
 export type AsrLoadAssetsResult =
-  | { ok: true; assets: AsrAssetsPayload; vadAssets?: VadAssetsPayload }
+  | { ok: true; assets?: AsrAssetsPayload; vadAssets?: VadAssetsPayload; studioPaths?: StudioPaths }
   | { ok: false; error: string }

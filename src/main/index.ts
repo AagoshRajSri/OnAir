@@ -15,6 +15,7 @@ import { abortAiStream } from './ai/client'
 import { initUpdater, isUpdateInstalling } from './updater'
 import { armVoiceLoopback } from './audio-loopback'
 import { cancelAsrDownload } from './asr-assets'
+import { killStudioSidecarImmediate } from './voice-sidecar'
 import { IPC } from '../shared/types'
 
 if (!app.requestSingleInstanceLock()) {
@@ -85,6 +86,7 @@ if (!app.requestSingleInstanceLock()) {
     unregisterAll()
     abortAiStream()
     armVoiceLoopback(false)
+    killStudioSidecarImmediate()
     cancelAsrDownload()
     stopClipboardWatcher()
     const finalizeFlush = flushBoundsNow().then(() => flushSettings())

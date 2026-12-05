@@ -1,0 +1,77 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: 'lts/*'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint (zero warnings)
+        run: npx eslint src --max-warnings=0
+
+      - name: Run unit tests
+        run: npx vitest run
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Verify bundle invariants (zero renderer network or dialog leaks)
+        shell: pwsh
+        run: |
+          @'
+          const fs = require('fs');
+          const path = require('path');
+          function walk(dir, re) {
+            const out = [];
+            if (!fs.existsSync(dir)) return out;
+            for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+              const p = path.join(dir, ent.name);
+              if (ent.isDirectory()) out.push(...walk(p, re));
+              else if (re.test(ent.name)) out.push(p);
+            }
+            return out;
+          }
+          if (!fs.existsSync('out/main/voice-sidecar.js')) {
+            throw new Error('Missing out/main/voice-sidecar.js');
+          }
+          const netRx = /fetch\(|XMLHttpRequest|new WebSocket|sendBeacon/;
+          for (const d of ['src/renderer/src', 'src/preload', 'out/renderer']) {
+            for (const f of walk(d, /\.(ts|tsx|js|mjs|cjs)$/)) {
+              if (netRx.test(fs.readFileSync(f, 'utf8'))) {
+                throw new Error('Network leak in ' + f);
+              }
+            }
+          }
+          const uiRx = /(?<![.\w'"`])\b(?:window\.)?(alert|confirm|prompt)\(/;
+          for (const d of ['src', 'out/renderer']) {
+            for (const f of walk(d, /\.(ts|tsx|js|mjs|cjs)$/)) {
+              if (uiRx.test(fs.readFileSync(f, 'utf8'))) {
+                throw new Error('Native UI dialog leak in ' + f);
+              }
+            }
+          }
+          console.log('CI invariants passed: 0 network leaks, 0 UI dialog leaks, voice-sidecar.js present');
+          '@ | node -

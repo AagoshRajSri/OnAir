@@ -682,5 +682,22 @@ describe('Hardening regressions (ReDoS, normalization & binary-search reanchor)'
     aligner.processPartial('word157 word158')
     expect(aligner.getAnchorWordIndex()).toBe(159)
   })
+
+  it('respects configurable coastCapMs for 560 ms Studio encoder cadence vs 450 ms default', () => {
+    const wasmAligner = new VoiceAligner({ acousticMode: 'earphones' })
+    wasmAligner.setScript('alpha beta gamma delta epsilon zeta')
+    wasmAligner.processPartial('alpha', 1000)
+    wasmAligner.processPartial('alpha beta', 1400)
+    expect(wasmAligner.stepInterpolation(true, true, 1980).coasting).toBe(false)
+
+    const studioAligner = new VoiceAligner({ acousticMode: 'earphones', coastCapMs: 650 })
+    studioAligner.setScript('alpha beta gamma delta epsilon zeta')
+    studioAligner.processPartial('alpha', 1000)
+    studioAligner.processPartial('alpha beta', 1400)
+    const stepAt580 = studioAligner.stepInterpolation(true, true, 1980)
+    expect(stepAt580.coasting).toBe(true)
+    expect(stepAt580.targetWordIndex).toBeGreaterThan(2)
+    expect(studioAligner.stepInterpolation(true, true, 2100).coasting).toBe(false)
+  })
 })
 

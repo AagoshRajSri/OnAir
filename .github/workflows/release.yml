@@ -1,0 +1,144 @@
+name: Windows Release & Qualification
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_full_qualification:
+        description: 'Run full S9 60 FPS + cached-ASR qualification (for self-hosted / pre-cached runners)'
+        required: false
+        type: boolean
+        default: false
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Read package version
+        id: pkg
+        shell: pwsh
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          echo "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Setup Node.js LTS
+        uses: actions/setup-node@v4
+        with:
+          node-version: 'lts/*'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Lint (zero warnings)
+        run: npx eslint src --max-warnings=0
+
+      - name: Run unit tests
+        run: npx vitest run
+
+      - name: Build Electron bundle
+        run: npm run build
+
+      - name: Build & zip Chrome Bridge Extension
+        shell: pwsh
+        run: |
+          npm run build:ext
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path extension/dist/* -DestinationPath "dist/OnAir-Bridge-Extension-v${{ steps.pkg.outputs.version }}.zip" -Force
+
+      - name: Package Windows installer & unpacked binary
+        run: npx electron-builder --win
+
+      - name: Verify bundle & packaging invariants
+        shell: pwsh
+        run: |
+          @'
+          const fs = require('fs');
+          const path = require('path');
+          function walk(dir, re) {
+            const out = [];
+            if (!fs.existsSync(dir)) return out;
+            for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+              const p = path.join(dir, ent.name);
+              if (ent.isDirectory()) out.push(...walk(p, re));
+              else if (!re || re.test(ent.name)) out.push(p);
+            }
+            return out;
+          }
+          if (!fs.existsSync('out/main/voice-sidecar.js')) {
+            throw new Error('Missing out/main/voice-sidecar.js');
+          }
+          const netRx = /fetch\(|XMLHttpRequest|new WebSocket|sendBeacon/;
+          for (const d of ['src/renderer/src', 'src/preload', 'out/renderer']) {
+            for (const f of walk(d, /\.(ts|tsx|js|mjs|cjs)$/)) {
+              if (netRx.test(fs.readFileSync(f, 'utf8'))) {
+                throw new Error('Renderer/preload network leak in ' + f);
+              }
+            }
+          }
+          const uiRx = /(?<![.\w'"`])\b(?:window\.)?(alert|confirm|prompt)\(/;
+          for (const d of ['src', 'out/renderer']) {
+            for (const f of walk(d, /\.(ts|tsx|js|mjs|cjs)$/)) {
+              if (uiRx.test(fs.readFileSync(f, 'utf8'))) {
+                throw new Error('Native UI dialog leak in ' + f);
+              }
+            }
+          }
+          const hits = walk('dist/win-unpacked/resources', /\.(onnx|wasm|node)$/i);
+          const forbidden = hits.filter((f) => {
+            const l = f.toLowerCase();
+            if (l.endsWith('.onnx') || l.endsWith('.wasm')) return true;
+            return !l.endsWith('skia.win32-x64-msvc.node');
+          });
+          if (forbidden.length > 0) {
+            throw new Error('Forbidden packaged ASR/WASM/native binaries: ' + forbidden.join(', '));
+          }
+          console.log('Release invariants passed: 0 leaks, 0 .onnx, 0 .wasm, 0 voice/ASR .node files');
+          '@ | node -
+
+      - name: Run Studio sidecar & overload verification (Gate 4 + process hygiene)
+        if: ${{ !inputs.run_full_qualification }}
+        run: node scripts/verify-release-gate.mjs --gate=4
+
+      - name: Run full Release Qualification Suite (S9 + Audio + Sidecar)
+        if: ${{ inputs.run_full_qualification }}
+        run: npm run verify:release
+
+      - name: Verify zero lingering OnAir processes
+        shell: pwsh
+        run: |
+          $running = Get-Process -Name OnAir -ErrorAction SilentlyContinue
+          if ($running) {
+            throw "Lingering OnAir.exe process detected: $($running.Id -join ', ')"
+          }
+
+      - name: Upload release qualification report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: benchmark-release-report
+          path: benchmark-release-report.json
+          if-no-files-found: warn
+
+      - name: Publish GitHub Release assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/OnAir Setup *.exe
+            dist/OnAir Setup *.exe.blockmap
+            dist/latest.yml
+            dist/OnAir-Bridge-Extension-v${{ steps.pkg.outputs.version }}.zip
+            benchmark-release-report.json

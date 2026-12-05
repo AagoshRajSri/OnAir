@@ -18,9 +18,21 @@ import type {
   AsrCacheStatus,
   AsrDownloadProgress,
   AsrLoadAssetsResult,
+  AsrTierBenchmarkResult,
+  StudioOverloadPayload,
+  StudioPrecheckResult,
+  StudioSessionStartResult,
   VoiceModelTier
 } from '../shared/types'
 import { IPC } from '../shared/types'
+
+ipcRenderer.on(IPC.studioPort, (event, token: string) => {
+  const port = event.ports?.[0]
+  if (!port || typeof token !== 'string') return
+  // Use '*' because packaged builds load index.html on file:// where location.origin === 'null';
+  // the renderer listener verifies ev.source === window and the random per-session token.
+  window.postMessage({ type: 'onair:studio-port', token }, '*', [port])
+})
 
 // Expose ONLY window.api, never expose ipcRenderer itself
 contextBridge.exposeInMainWorld('api', {
@@ -160,6 +172,21 @@ contextBridge.exposeInMainWorld('api', {
   asrLoadAssets: (tier?: VoiceModelTier): Promise<AsrLoadAssetsResult> =>
     ipcRenderer.invoke(IPC.asrLoadAssets, tier),
 
+  asrStudioPrecheck: (): Promise<StudioPrecheckResult> =>
+    ipcRenderer.invoke(IPC.asrStudioPrecheck),
+
+  asrStudioBenchmark: (): Promise<AsrTierBenchmarkResult> =>
+    ipcRenderer.invoke(IPC.asrStudioBenchmark),
+
+  asrStudioBenchmarkCancel: (): Promise<boolean> =>
+    ipcRenderer.invoke(IPC.asrStudioBenchmarkCancel),
+
+  studioSessionStart: (): Promise<StudioSessionStartResult> =>
+    ipcRenderer.invoke(IPC.studioSessionStart),
+
+  studioSessionStop: (): Promise<void> =>
+    ipcRenderer.invoke(IPC.studioSessionStop),
+
   // ── Fire-and-forget ──────────────────────────────────────────
   metricsEnabled: (): Promise<boolean> =>
     ipcRenderer.invoke(IPC.metricsEnabled),
@@ -240,6 +267,13 @@ contextBridge.exposeInMainWorld('api', {
       cb(progress)
     ipcRenderer.on(IPC.asrDownloadProgress, handler)
     return () => ipcRenderer.off(IPC.asrDownloadProgress, handler)
+  },
+
+  onStudioOverload: (cb: (payload: StudioOverloadPayload) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: StudioOverloadPayload): void =>
+      cb(payload)
+    ipcRenderer.on(IPC.studioOverload, handler)
+    return () => ipcRenderer.off(IPC.studioOverload, handler)
   },
 
   // ── Utility ──────────────────────────────────────────────────

@@ -120,13 +120,31 @@ describe('Session pruning logic', () => {
         ollamaUrl: 'https://evil.example.com:11434',
         bridgeExtensionId: 'not-an-extension-id',
         fontSize: 9999,
-        bounds: { x: 10.4, y: 20.6, width: 50, height: 9999 }
+        bounds: { x: 10.4, y: 20.6, width: 50, height: 9999 },
+        voiceModelTier: 'studio',
+        voiceStudioBenchmark: {
+          passed: true,
+          rtf: 0.42,
+          loadedRtf: 0.51,
+          p95ChunkMs: 285.4,
+          freeMemMb: 4200.7,
+          testedAt: 1700000000000
+        }
       })
       expect((patched as unknown as Record<string, unknown>).unknownEvilKey).toBeUndefined()
       expect(patched.ollamaUrl).toBe('http://127.0.0.1:11434')
       expect(patched.bridgeExtensionId).toBe('')
       expect(patched.fontSize).toBe(200)
       expect(patched.bounds).toEqual({ x: 10, y: 21, width: 180, height: 2160 })
+      expect(patched.voiceModelTier).toBe('studio')
+      expect(patched.voiceStudioBenchmark).toEqual({
+        passed: true,
+        rtf: 0.42,
+        loadedRtf: 0.51,
+        p95ChunkMs: 285.4,
+        freeMemMb: 4201,
+        testedAt: 1700000000000
+      })
 
       // Tampered non-matching JSON filename is ignored by listSessions and pruneSessions
       const sessionsDir = path.join(tmpDir, 'sessions')

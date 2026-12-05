@@ -4,6 +4,7 @@ import { loadSettings, saveSettings } from './storage'
 import { isPlainObject } from './bridge-ingest'
 import { metrics } from './metrics'
 import { armVoiceLoopback } from './audio-loopback'
+import { killStudioSidecarImmediate } from './voice-sidecar'
 import type { Settings, WindowApplyPayload, ContentIncomingPayload, ResizeEdge } from '../shared/types'
 import { IPC } from '../shared/types'
 
@@ -504,8 +505,14 @@ export async function createReaderWindow(
   }
 
   win.webContents.on('will-navigate', (e) => e.preventDefault())
-  win.webContents.on('did-start-navigation', () => armVoiceLoopback(false))
-  win.webContents.on('destroyed', () => armVoiceLoopback(false))
+  win.webContents.on('did-start-navigation', () => {
+    armVoiceLoopback(false)
+    killStudioSidecarImmediate()
+  })
+  win.webContents.on('destroyed', () => {
+    armVoiceLoopback(false)
+    killStudioSidecarImmediate()
+  })
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('context-menu', (e) => e.preventDefault())
   win.webContents.on('devtools-opened', () => {

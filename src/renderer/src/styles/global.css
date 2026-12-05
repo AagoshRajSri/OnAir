@@ -1679,6 +1679,8 @@ textarea {
   color: #fb923c;
   text-align: right;
   margin-top: 2px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 /* ── History list ────────────────────────────────────────────────────────── */

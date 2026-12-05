@@ -8,7 +8,8 @@ export default defineConfig({
     build: {
       rollupOptions: {
         input: {
-          index: resolve(__dirname, 'src/main/index.ts')
+          index: resolve(__dirname, 'src/main/index.ts'),
+          'voice-sidecar': resolve(__dirname, 'src/main/voice-sidecar-worker.ts')
         }
       }
     }

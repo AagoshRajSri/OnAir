@@ -102,6 +102,11 @@ declare global {
       asrLoadAssets: (
         tier?: import('../../shared/types').VoiceModelTier
       ) => Promise<import('../../shared/types').AsrLoadAssetsResult>
+      asrStudioPrecheck: () => Promise<import('../../shared/types').StudioPrecheckResult>
+      asrStudioBenchmark: () => Promise<import('../../shared/types').AsrTierBenchmarkResult>
+      asrStudioBenchmarkCancel: () => Promise<boolean>
+      studioSessionStart: () => Promise<import('../../shared/types').StudioSessionStartResult>
+      studioSessionStop: () => Promise<void>
       metricsEnabled: () => Promise<boolean>
       metricsMark: (payload: MetricsMarkPayload) => void
       onContentIncoming: (cb: (payload: ContentIncomingPayload) => void) => () => void
@@ -117,6 +122,9 @@ declare global {
       onUpdateStatusUpdated: (cb: (status: UpdateStatus) => void) => () => void
       onAsrDownloadProgress: (
         cb: (progress: import('../../shared/types').AsrDownloadProgress) => void
+      ) => () => void
+      onStudioOverload: (
+        cb: (payload: import('../../shared/types').StudioOverloadPayload) => void
       ) => () => void
       getPathForFile: (file: File) => string
     }
@@ -748,10 +756,16 @@ export default function App(): ReactElement {
       const status = await window.api.asrStatusGet(settings.voiceModelTier)
       if (!status.installed) {
         const label =
-          settings.voiceModelTier === 'high-accuracy'
-            ? 'High-Accuracy Voice Model'
-            : 'Standard (Beta) model'
+          settings.voiceModelTier === 'studio'
+            ? 'Studio (Nemotron)'
+            : settings.voiceModelTier === 'high-accuracy'
+              ? 'High-Accuracy Voice Model'
+              : 'Standard (Beta) model'
         showToast(`Download ${label} in Settings → Audio`)
+        return
+      }
+      if (settings.voiceModelTier === 'studio' && !settings.voiceStudioBenchmark?.passed) {
+        showToast('Run the Studio Call-Load check in Settings → Audio first')
         return
       }
       await handleSettingsChange({ voiceSyncEnabled: true })
@@ -759,7 +773,13 @@ export default function App(): ReactElement {
     } catch {
       showToast('Failed to check voice model status')
     }
-  }, [settings.voiceSyncEnabled, settings.voiceModelTier, handleSettingsChange, showToast])
+  }, [
+    settings.voiceSyncEnabled,
+    settings.voiceModelTier,
+    settings.voiceStudioBenchmark,
+    handleSettingsChange,
+    showToast
+  ])
 
   const handleToggleVoiceSyncClick = useCallback((): void => {
     void toggleVoiceSync()
@@ -788,6 +808,12 @@ export default function App(): ReactElement {
       setVoiceLastHeard('')
       voiceLastHeardRef.current = ''
       voiceScrollDriverRef.current?.(null)
+      return
+    }
+
+    if (settings.voiceModelTier === 'studio' && !settings.voiceStudioBenchmark?.passed) {
+      showToast('Run the Studio Call-Load check in Settings → Audio first')
+      void handleSettingsChange({ voiceSyncEnabled: false })
       return
     }
 
@@ -847,6 +873,30 @@ export default function App(): ReactElement {
               showToast(`Loopback unavailable (${reason}) - earphones mode`)
             }
           },
+          onOverload: async (payload) => {
+            if (cancelled) return
+            try {
+              const st = await window.api.asrStatusGet('high-accuracy')
+              const hasHigh = Boolean(st?.tiers?.['high-accuracy']?.installed)
+              const hasStd = Boolean(st?.tiers?.standard?.installed)
+              if (hasHigh || hasStd) {
+                const nextTier = hasHigh ? 'high-accuracy' : 'standard'
+                const label = hasHigh ? 'High-Accuracy' : 'Standard'
+                showToast(
+                  `Studio overloaded on this call (RTF ${payload.rollingRtf.toFixed(2)}) - switched to ${label}`
+                )
+                void handleSettingsChange({ voiceModelTier: nextTier })
+              } else {
+                showToast(
+                  `Studio overloaded on this call (RTF ${payload.rollingRtf.toFixed(2)}) - paused Voice-Sync`
+                )
+                void handleSettingsChange({ voiceSyncEnabled: false })
+              }
+            } catch {
+              showToast('Studio overloaded on this call - paused Voice-Sync')
+              void handleSettingsChange({ voiceSyncEnabled: false })
+            }
+          },
           onError: (err) => {
             if (cancelled) return
             showToast(`Voice-Sync error: ${err}`)
@@ -894,6 +944,7 @@ export default function App(): ReactElement {
     settings.voiceNlmsEnabled,
     settings.voiceBrowserDspEnabled,
     settings.voiceModelTier,
+    settings.voiceStudioBenchmark,
     handleSettingsChange,
     showToast
   ])

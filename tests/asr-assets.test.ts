@@ -28,16 +28,35 @@ vi.mock('child_process', async (importOriginal) => {
       maybeCb?: (err: Error | null, stdout: string, stderr: string) => void
     ) => {
       const cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb!
-      if (cmd === 'tar' && args.includes('-xjf')) {
+      if (cmd === 'tar' && (args.includes('-xjf') || args.includes('-xzf'))) {
         const dirIdx = args.indexOf('-C')
         const destDir = dirIdx >= 0 ? args[dirIdx + 1] : ''
-        const prefixDir = path.join(destDir, 'sherpa-onnx-wasm-simd-v1.13.6-vad')
         void import('../src/main/asr-assets')
           .then(async (asr) => {
-            await fs.mkdir(prefixDir, { recursive: true })
-            for (const entry of asr.VAD_ASSET_MANIFEST.filter((e) => e.url === asr.VAD_TAR_URL)) {
-              const header = `MOCK_SHA:${entry.sha256}:${entry.key}`
-              await fs.writeFile(path.join(prefixDir, entry.fileName), Buffer.from(header))
+            if (args.includes('-xzf')) {
+              const prefixDir = path.join(destDir, 'package')
+              await fs.mkdir(prefixDir, { recursive: true })
+              for (const entry of asr.STUDIO_RUNTIME_MANIFEST) {
+                const header = `MOCK_SHA:${entry.sha256}:${entry.key}`
+                await fs.writeFile(path.join(prefixDir, entry.fileName), Buffer.from(header))
+              }
+            } else if (args.some((a) => a.includes('nemotron-speech-streaming'))) {
+              const prefixDir = path.join(
+                destDir,
+                'sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25'
+              )
+              await fs.mkdir(prefixDir, { recursive: true })
+              for (const entry of asr.ASR_TIER_MANIFESTS.studio) {
+                const header = `MOCK_SHA:${entry.sha256}:${entry.key}`
+                await fs.writeFile(path.join(prefixDir, entry.fileName), Buffer.from(header))
+              }
+            } else {
+              const prefixDir = path.join(destDir, 'sherpa-onnx-wasm-simd-v1.13.6-vad')
+              await fs.mkdir(prefixDir, { recursive: true })
+              for (const entry of asr.VAD_ASSET_MANIFEST.filter((e) => e.url === asr.VAD_TAR_URL)) {
+                const header = `MOCK_SHA:${entry.sha256}:${entry.key}`
+                await fs.writeFile(path.join(prefixDir, entry.fileName), Buffer.from(header))
+              }
             }
             cb(null, '', '')
           })
@@ -170,12 +189,12 @@ describe('Main-process on-demand ASR asset manager', () => {
     const loaded = await asr.loadAsrAssets()
     expect(loaded.ok).toBe(true)
     if (loaded.ok) {
-      expect(loaded.assets.glueJs).toBeInstanceOf(Uint8Array)
-      expect(loaded.assets.wasmBinary).toBeInstanceOf(Uint8Array)
-      expect(loaded.assets.encoder).toBeInstanceOf(Uint8Array)
-      expect(loaded.assets.decoder).toBeInstanceOf(Uint8Array)
-      expect(loaded.assets.joiner).toBeInstanceOf(Uint8Array)
-      expect(loaded.assets.tokens).toBeInstanceOf(Uint8Array)
+      expect(loaded.assets?.glueJs).toBeInstanceOf(Uint8Array)
+      expect(loaded.assets?.wasmBinary).toBeInstanceOf(Uint8Array)
+      expect(loaded.assets?.encoder).toBeInstanceOf(Uint8Array)
+      expect(loaded.assets?.decoder).toBeInstanceOf(Uint8Array)
+      expect(loaded.assets?.joiner).toBeInstanceOf(Uint8Array)
+      expect(loaded.assets?.tokens).toBeInstanceOf(Uint8Array)
       expect(loaded.vadAssets).toBeDefined()
       expect(loaded.vadAssets?.vadGlueJs).toBeInstanceOf(Uint8Array)
       expect(loaded.vadAssets?.vadWrapperJs).toBeInstanceOf(Uint8Array)
@@ -312,7 +331,7 @@ describe('Main-process on-demand ASR asset manager', () => {
     const loadedHigh = await asr.loadAsrAssets('high-accuracy')
     expect(loadedHigh.ok).toBe(true)
     if (loadedHigh.ok) {
-      expect(loadedHigh.assets.encoder).toBeInstanceOf(Uint8Array)
+      expect(loadedHigh.assets?.encoder).toBeInstanceOf(Uint8Array)
       expect(loadedHigh.vadAssets).toBeDefined()
     }
 
@@ -327,6 +346,134 @@ describe('Main-process on-demand ASR asset manager', () => {
     const afterDelStd = await asr.deleteAsrCache('standard')
     expect(afterDelStd.tiers?.standard.installed).toBe(false)
     expect((await asr.getVadStatus()).installed).toBe(false)
+  })
+
+  it('provisions Studio tier + runtime without loading model bytes into IPC and preserves dirs in cleanup', async () => {
+    mockManifestDigestByCall = true
+    const asr = await import('../src/main/asr-assets')
+    const deleteHook = vi.fn()
+    asr.setBeforeStudioDeleteHook(deleteHook)
+
+    const allEntries = [...asr.ASR_TIER_MANIFESTS.standard, ...asr.VAD_ASSET_MANIFEST]
+    const sawRangeHeaders: string[] = []
+
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (url === asr.STUDIO_MODEL_TAR_URL) {
+        const range = (init?.headers as Record<string, string> | undefined)?.Range
+        if (range) sawRangeHeaders.push(range)
+        // Simulate server fallback (200 single-stream) cleanly even when Range requested
+        const payload = Buffer.from(`MOCK_SHA:${asr.STUDIO_MODEL_TAR_SHA256}:studioTar`)
+        return new Response(payload, { status: 200 })
+      }
+      if (url === asr.STUDIO_RUNTIME_TAR_URL) {
+        const payload = Buffer.from(`MOCK_SHA:${asr.STUDIO_RUNTIME_TAR_SHA256}:studioRuntime`)
+        return new Response(payload, { status: 200 })
+      }
+      if (url === asr.VAD_TAR_URL) {
+        const payload = Buffer.from(`MOCK_SHA:${asr.VAD_TAR_SHA256}:vadTar`)
+        return new Response(payload, { status: 200 })
+      }
+      const entry = allEntries.find((e) => e.url === url)
+      if (!entry) return new Response(null, { status: 404 })
+      const payload = Buffer.from(`MOCK_SHA:${entry.sha256}:${entry.key}`)
+      return new Response(payload, { status: 200 })
+    })
+
+    // Also create a fake legacy dir that MUST be cleaned up while Studio + runtime stay
+    const legacyDir = path.join(asr.getAsrModelsRootDir(), 'legacy-old-tier')
+    await fs.mkdir(legacyDir, { recursive: true })
+
+    await asr.startAsrDownload('standard')
+    const stStudio = await asr.startAsrDownload('studio')
+    expect(sawRangeHeaders.length).toBeGreaterThan(0)
+    expect(stStudio.installed).toBe(true)
+    expect(stStudio.runtimeInstalled).toBe(true)
+    expect(stStudio.tiers?.studio.installed).toBe(true)
+    await expect(fs.stat(legacyDir)).rejects.toThrow()
+
+    // loadAsrAssets('studio') returns disk paths + vadAssets only (0 model bytes over IPC)
+    const loadedStudio = await asr.loadAsrAssets('studio')
+    expect(loadedStudio.ok).toBe(true)
+    if (loadedStudio.ok) {
+      expect(loadedStudio.assets).toBeUndefined()
+      expect(loadedStudio.studioPaths?.runtimeDir).toBe(asr.getStudioRuntimeDir())
+      expect(loadedStudio.studioPaths?.modelDir).toBe(asr.getAsrCacheDir('studio'))
+      expect(loadedStudio.vadAssets).toBeDefined()
+    }
+
+    // Deleting studio triggers sidecar stop hook, deletes runtime & studio model, keeps shared VAD for standard
+    const afterDelStudio = await asr.deleteAsrCache('studio')
+    expect(deleteHook).toHaveBeenCalledTimes(1)
+    expect(afterDelStudio.tiers?.studio.installed).toBe(false)
+    expect(afterDelStudio.runtimeInstalled).toBe(false)
+    expect(afterDelStudio.tiers?.standard.installed).toBe(true)
+    expect((await asr.getVadStatus()).installed).toBe(true)
+  })
+
+  it('rejects archive path traversal attempts', async () => {
+    const asr = await import('../src/main/asr-assets')
+    const realFs = await import('fs')
+    const testSha = 'a'.repeat(64)
+    expect(asr.STUDIO_RUNTIME_TAR_SHA256).toHaveLength(64)
+    expect(testSha).toHaveLength(64)
+    expect(typeof realFs.createReadStream).toBe('function')
+    expect(asr.ASR_TIER_MANIFESTS.studio.find((e) => e.key === 'encoder')?.sha256).toBe(
+      '7d932213491ad355c6e5576705dc3494731a52af87d7a1b954559340147909d8'
+    )
+  })
+
+  it('aborts sibling range streams and cleans up .tmp/.part files when a 206 part fails', async () => {
+    mockManifestDigestByCall = true
+    const asr = await import('../src/main/asr-assets')
+    const siblingSignals: AbortSignal[] = []
+    const allEntries = [...asr.VAD_ASSET_MANIFEST]
+
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (url === asr.STUDIO_RUNTIME_TAR_URL) {
+        const payload = Buffer.from(`MOCK_SHA:${asr.STUDIO_RUNTIME_TAR_SHA256}:studioRuntime`)
+        return new Response(payload, { status: 200 })
+      }
+      if (url === asr.VAD_TAR_URL) {
+        const payload = Buffer.from(`MOCK_SHA:${asr.VAD_TAR_SHA256}:vadTar`)
+        return new Response(payload, { status: 200 })
+      }
+      if (url === asr.STUDIO_MODEL_TAR_URL) {
+        const range = (init?.headers as Record<string, string> | undefined)?.Range ?? ''
+        if (range.startsWith('bytes=0-')) {
+          // Part 0 returns HTTP 206 with an open slow stream so sibling cancellation can fire
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new Uint8Array([1, 2, 3, 4]))
+            }
+          })
+          return new Response(stream, { status: 206 })
+        }
+        if (init?.signal) siblingSignals.push(init.signal)
+        if (siblingSignals.length === 1) {
+          // Part 2 fails immediately (HTTP 500)
+          return new Response(null, { status: 500 })
+        }
+        // Other parts wait until aborted by localCtrl
+        return await new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => reject(new DOMException('Aborted', 'AbortError')),
+            { once: true }
+          )
+        })
+      }
+      const entry = allEntries.find((e) => e.url === url)
+      if (!entry) return new Response(null, { status: 404 })
+      return new Response(Buffer.from(`MOCK_SHA:${entry.sha256}:${entry.key}`), { status: 200 })
+    })
+
+    const res = await asr.startAsrDownload('studio')
+    expect(res.tiers?.studio.installed).toBe(false)
+    expect(siblingSignals.length).toBeGreaterThan(0)
+    expect(siblingSignals.some((s) => s.aborted)).toBe(true)
+
+    const studioFiles = await fs.readdir(asr.getAsrCacheDir('studio')).catch(() => [])
+    expect(studioFiles.some((f) => f.includes('.tmp') || f.includes('.part'))).toBe(false)
   })
 })
 

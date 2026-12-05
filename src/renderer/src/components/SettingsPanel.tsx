@@ -12,7 +12,8 @@ import {
   type VoiceAcousticMode,
   type VoiceModelTier,
   type AsrCacheStatus,
-  type AsrDownloadProgress
+  type AsrDownloadProgress,
+  type StudioPrecheckResult
 } from '../../../shared/types'
 import { normalizeRelayUrl } from '../../../shared/relay-crypto'
 import { THEME_PRESETS } from '../lib/themes'
@@ -46,10 +47,19 @@ const VOICE_MODEL_TIERS: readonly VoiceModelTierInfo[] = [
     description:
       'Larger LibriSpeech + GigaSpeech int8 model for fewer word misses and steadier tracking (~512 MB RAM while active).',
     attribution: 'Icefall Streaming Zipformer EN 2023-06-21 · License: Apache-2.0'
+  },
+  {
+    tier: 'studio',
+    label: 'Studio (Nemotron 0.6B)',
+    downloadBytes: 463945051,
+    description:
+      'Highest accuracy with automatic punctuation (~810 MB RAM while active). Requires passing a quick Call-Load capability check.',
+    attribution: 'NVIDIA Nemotron EN 0.6B (560ms int8) · sherpa-onnx v2.0.3 · License: NVIDIA Open Model'
   }
 ]
 
 const SHARED_VAD_DOWNLOAD_BYTES = 3472999 + 2313101
+const STUDIO_RUNTIME_DOWNLOAD_BYTES = 8958589
 
 const DEFAULT_MODELS_BY_PROVIDER: Record<AIProviderId, string> = {
   ollama: 'llama3.2',
@@ -268,8 +278,13 @@ export default function SettingsPanel({
   }>({ inputs: [], outputs: [] })
   const [asrStatus, setAsrStatus] = useState<AsrCacheStatus | null>(null)
   const [asrProgress, setAsrProgress] = useState<AsrDownloadProgress | null>(null)
-  const [benchmarkRunning, setBenchmarkRunning] = useState(false)
-  const [benchmarkError, setBenchmarkError] = useState<string | null>(null)
+  const [runningBenchmarkTier, setRunningBenchmarkTier] = useState<VoiceModelTier | null>(null)
+  const [benchmarkError, setBenchmarkError] = useState<{
+    tier: VoiceModelTier
+    message: string
+  } | null>(null)
+  const [studioPrecheckRunning, setStudioPrecheckRunning] = useState(false)
+  const [studioPrecheckResult, setStudioPrecheckResult] = useState<StudioPrecheckResult | null>(null)
   const [selfTestRunning, setSelfTestRunning] = useState(false)
   const [selfTestLevels, setSelfTestLevels] = useState({
     mic: 0,
@@ -283,7 +298,7 @@ export default function SettingsPanel({
   const selfTestCaptureRef = useRef<VoiceCaptureController | null>(null)
   const selfTestTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const benchmarkControllerRef = useRef<AsrBenchmarkController | null>(null)
-  const benchmarkRanForDownloadRef = useRef(false)
+  const benchmarkRanForDownloadRef = useRef<Partial<Record<VoiceModelTier, boolean>>>({})
   const modelFetchSeqRef = useRef(0)
   const voiceSyncEnabledRef = useRef(settings.voiceSyncEnabled)
   voiceSyncEnabledRef.current = settings.voiceSyncEnabled
@@ -291,8 +306,10 @@ export default function SettingsPanel({
   voiceModelTierRef.current = settings.voiceModelTier
   const voiceBenchmarkRef = useRef(settings.voiceHighAccuracyBenchmark)
   voiceBenchmarkRef.current = settings.voiceHighAccuracyBenchmark
-  const benchmarkRunningRef = useRef(benchmarkRunning)
-  benchmarkRunningRef.current = benchmarkRunning
+  const voiceStudioBenchmarkRef = useRef(settings.voiceStudioBenchmark)
+  voiceStudioBenchmarkRef.current = settings.voiceStudioBenchmark
+  const benchmarkRunningRef = useRef(runningBenchmarkTier !== null)
+  benchmarkRunningRef.current = runningBenchmarkTier !== null
   const mountedRef = useRef(true)
   useEffect(() => {
     mountedRef.current = true
@@ -422,31 +439,38 @@ export default function SettingsPanel({
     setSelfTestRunning(false)
   }
 
-  const runHardwareBenchmark = async (autoTriggered = false): Promise<void> => {
+  const runHardwareBenchmark = async (
+    targetTier: 'high-accuracy' | 'studio' = 'high-accuracy',
+    autoTriggered = false
+  ): Promise<void> => {
     if (benchmarkRunningRef.current || voiceSyncEnabledRef.current) return
     benchmarkControllerRef.current?.cancel()
     const ctrl = new AsrBenchmarkController()
     benchmarkControllerRef.current = ctrl
-    setBenchmarkRunning(true)
+    setRunningBenchmarkTier(targetTier)
     setBenchmarkError(null)
     try {
-      const result = await ctrl.run({ tier: 'high-accuracy' })
+      const result = await ctrl.run({ tier: targetTier })
       if (!mountedRef.current) return
-      onChange({ voiceHighAccuracyBenchmark: result })
+      if (targetTier === 'studio') {
+        onChange({ voiceStudioBenchmark: result })
+      } else {
+        onChange({ voiceHighAccuracyBenchmark: result })
+      }
       if (!result.passed) {
         showToast(
-          `Speed test slow (RTF ${result.rtf.toFixed(2)}, P95 ${result.p95ChunkMs.toFixed(0)} ms)`
+          `${targetTier === 'studio' ? 'Call-Load check failed' : 'Speed test slow'} (RTF ${result.rtf.toFixed(2)}, P95 ${result.p95ChunkMs.toFixed(0)} ms)`
         )
       } else if (!autoTriggered) {
         showToast(
-          `Speed test passed (RTF ${result.rtf.toFixed(2)}, P95 ${result.p95ChunkMs.toFixed(0)} ms)`
+          `${targetTier === 'studio' ? 'Studio Call-Load passed' : 'Speed test passed'} (RTF ${result.rtf.toFixed(2)}, P95 ${result.p95ChunkMs.toFixed(0)} ms)`
         )
       }
     } catch (err) {
       if (!mountedRef.current) return
       const msg = err instanceof Error ? err.message : 'Speed test failed'
       if (msg !== 'Speed test cancelled') {
-        setBenchmarkError(msg)
+        setBenchmarkError({ tier: targetTier, message: msg })
         if (!autoTriggered) showToast(msg)
       }
     } finally {
@@ -454,7 +478,7 @@ export default function SettingsPanel({
         benchmarkControllerRef.current = null
       }
       if (mountedRef.current) {
-        setBenchmarkRunning(false)
+        setRunningBenchmarkTier(null)
       }
     }
   }
@@ -476,12 +500,21 @@ export default function SettingsPanel({
           if (
             prog.state === 'completed' &&
             prog.tier === 'high-accuracy' &&
-            !benchmarkRanForDownloadRef.current &&
+            !benchmarkRanForDownloadRef.current['high-accuracy'] &&
             !voiceBenchmarkRef.current &&
             !voiceSyncEnabledRef.current
           ) {
-            benchmarkRanForDownloadRef.current = true
-            void runHardwareBenchmark(true)
+            benchmarkRanForDownloadRef.current['high-accuracy'] = true
+            void runHardwareBenchmark('high-accuracy', true)
+          } else if (
+            prog.state === 'completed' &&
+            prog.tier === 'studio' &&
+            !benchmarkRanForDownloadRef.current.studio &&
+            !voiceStudioBenchmarkRef.current &&
+            !voiceSyncEnabledRef.current
+          ) {
+            benchmarkRanForDownloadRef.current.studio = true
+            void runHardwareBenchmark('studio', true)
           }
         })
       }
@@ -1513,6 +1546,7 @@ export default function SettingsPanel({
     const micPct = Math.min(100, Math.round(selfTestLevels.mic * 400))
     const loopPct = Math.min(100, Math.round(selfTestLevels.loopback * 400))
     const benchmark = settings.voiceHighAccuracyBenchmark ?? null
+    const studioBenchmark = settings.voiceStudioBenchmark ?? null
 
     return (
       <>
@@ -1543,10 +1577,16 @@ export default function SettingsPanel({
             onChange={(v) => {
               if (v && !selectedTierInstalled) {
                 const label =
-                  selectedTier === 'high-accuracy'
-                    ? 'High-Accuracy Voice Model'
-                    : 'Standard (Beta) model'
+                  selectedTier === 'studio'
+                    ? 'Studio (Nemotron 0.6B)'
+                    : selectedTier === 'high-accuracy'
+                      ? 'High-Accuracy Voice Model'
+                      : 'Standard (Beta) model'
                 showToast(`Download ${label} below first.`)
+                return
+              }
+              if (v && selectedTier === 'studio' && !studioBenchmark?.passed) {
+                showToast('Run the Studio Call-Load capability check below first.')
                 return
               }
               onChange({ voiceSyncEnabled: v })
@@ -1703,13 +1743,17 @@ export default function SettingsPanel({
           const isInstalled = Boolean(tierStatus?.installed)
           const isTierDownloading = downloading && downloadingTier === info.tier
           const needsVad = !asrStatus?.vadInstalled
+          const needsRuntime = info.tier === 'studio' && !asrStatus?.runtimeInstalled
           const downloadMb = (
-            (info.downloadBytes + (needsVad ? SHARED_VAD_DOWNLOAD_BYTES : 0)) /
+            (info.downloadBytes +
+              (needsRuntime ? STUDIO_RUNTIME_DOWNLOAD_BYTES : 0) +
+              (needsVad ? SHARED_VAD_DOWNLOAD_BYTES : 0)) /
             (1024 * 1024)
           ).toFixed(1)
           const installedSizeMb = tierStatus?.totalBytes
             ? (tierStatus.totalBytes / (1024 * 1024)).toFixed(1)
             : (info.downloadBytes / (1024 * 1024)).toFixed(1)
+          const studioBlockedByGate = info.tier === 'studio' && !studioBenchmark?.passed
 
           return (
             <div
@@ -1772,7 +1816,15 @@ export default function SettingsPanel({
               {asrProgress?.state === 'error' &&
                 asrProgress.error &&
                 (!asrProgress.tier || asrProgress.tier === info.tier) && (
-                  <p className="sp-conflict" style={{ marginBottom: 6 }}>
+                  <p
+                    className="sp-conflict"
+                    style={{
+                      marginBottom: 6,
+                      textAlign: 'left',
+                      overflowWrap: 'anywhere',
+                      wordBreak: 'break-all'
+                    }}
+                  >
                     {asrProgress.error}
                   </p>
                 )}
@@ -1792,48 +1844,81 @@ export default function SettingsPanel({
                     type="button"
                     className="sp-btn accent"
                     style={{ flex: 1 }}
-                    disabled={downloading}
+                    disabled={downloading || (info.tier === 'studio' && studioPrecheckRunning)}
                     onClick={async () => {
-                      if (info.tier === 'high-accuracy') {
-                        benchmarkRanForDownloadRef.current = false
+                      if (info.tier === 'studio') {
+                        setStudioPrecheckRunning(true)
+                        setStudioPrecheckResult(null)
+                        try {
+                          const pre = await window.api.asrStudioPrecheck()
+                          if (!mountedRef.current) return
+                          setStudioPrecheckResult(pre)
+                          const refreshed = await window.api.asrStatusGet('studio')
+                          if (mountedRef.current) setAsrStatus(refreshed)
+                          if (!pre.ok) {
+                            showToast(pre.reason || 'PC did not pass Studio pre-check.')
+                            return
+                          }
+                        } finally {
+                          if (mountedRef.current) setStudioPrecheckRunning(false)
+                        }
+                        benchmarkRanForDownloadRef.current.studio = false
+                      } else if (info.tier === 'high-accuracy') {
+                        benchmarkRanForDownloadRef.current['high-accuracy'] = false
                       }
                       const st = await window.api.asrDownloadStart(info.tier)
                       setAsrStatus(st)
                     }}
                   >
-                    Download ({downloadMb} MB)
+                    {info.tier === 'studio' && studioPrecheckRunning
+                      ? 'Checking PC & runtime…'
+                      : `Download (${downloadMb} MB)`}
                   </button>
                 ) : (
                   <>
                     <button
                       type="button"
-                      className={`sp-btn${isSelected ? '' : ' accent'}`}
+                      className={`sp-btn${isSelected || studioBlockedByGate ? '' : ' accent'}`}
                       style={{ flex: 1 }}
-                      disabled={isSelected}
+                      disabled={isSelected || studioBlockedByGate || runningBenchmarkTier !== null}
                       onClick={() => {
                         onChange({ voiceModelTier: info.tier })
                         showToast(`Switched Voice Model to ${info.label}`)
                       }}
                     >
-                      {isSelected ? 'Selected' : 'Use This Model'}
+                      {isSelected
+                        ? 'Selected'
+                        : studioBlockedByGate
+                          ? 'Run Check Below'
+                          : 'Use This Model'}
                     </button>
                     <button
                       type="button"
                       className="sp-btn"
-                      disabled={downloading}
+                      disabled={downloading || runningBenchmarkTier !== null}
                       onClick={async () => {
-                        const otherTier: VoiceModelTier =
-                          info.tier === 'standard' ? 'high-accuracy' : 'standard'
-                        const otherInstalled = Boolean(asrStatus?.tiers?.[otherTier]?.installed)
+                        const fallbackCandidates: VoiceModelTier[] = ['high-accuracy', 'standard', 'studio']
+                        const fallbackTier = fallbackCandidates.find(
+                          (t) =>
+                            t !== info.tier &&
+                            Boolean(asrStatus?.tiers?.[t]?.installed) &&
+                            (t !== 'studio' || Boolean(studioBenchmark?.passed))
+                        )
                         const patch: Partial<Settings> = {}
                         if (info.tier === 'high-accuracy') {
                           patch.voiceHighAccuracyBenchmark = null
+                        } else if (info.tier === 'studio') {
+                          patch.voiceStudioBenchmark = null
+                          setStudioPrecheckResult(null)
                         }
                         if (isSelected) {
-                          if (otherInstalled) {
-                            patch.voiceModelTier = otherTier
+                          if (fallbackTier) {
+                            patch.voiceModelTier = fallbackTier
                           } else if (settings.voiceSyncEnabled) {
                             patch.voiceSyncEnabled = false
+                            patch.voiceModelTier = 'standard'
+                          } else {
+                            patch.voiceModelTier = 'standard'
                           }
                         }
                         if (Object.keys(patch).length > 0) {
@@ -1851,25 +1936,51 @@ export default function SettingsPanel({
                 )}
               </div>
 
+              {info.tier === 'studio' && !isInstalled && studioPrecheckResult && !studioPrecheckResult.ok && (
+                <p
+                  className="sp-conflict"
+                  style={{
+                    marginTop: 6,
+                    marginBottom: 0,
+                    textAlign: 'left',
+                    overflowWrap: 'anywhere',
+                    wordBreak: 'break-word'
+                  }}
+                >
+                  {studioPrecheckResult.reason}
+                </p>
+              )}
+
               {info.tier === 'high-accuracy' && isInstalled && !isTierDownloading && (
                 <div style={{ marginTop: 8 }}>
                   <button
                     type="button"
                     className="sp-btn"
                     style={{ width: '100%' }}
-                    disabled={benchmarkRunning || settings.voiceSyncEnabled}
-                    onClick={() => void runHardwareBenchmark(false)}
+                    disabled={runningBenchmarkTier !== null || settings.voiceSyncEnabled}
+                    onClick={() => void runHardwareBenchmark('high-accuracy', false)}
                   >
-                    {benchmarkRunning ? 'Testing speed on this PC…' : 'Test speed on this PC'}
+                    {runningBenchmarkTier === 'high-accuracy'
+                      ? 'Testing speed on this PC…'
+                      : 'Test speed on this PC'}
                   </button>
                   {settings.voiceSyncEnabled && (
                     <p className="sp-hint" style={{ marginTop: 4, marginBottom: 0 }}>
                       Pause Voice-Sync to run speed test
                     </p>
                   )}
-                  {benchmarkError && (
-                    <p className="sp-conflict" style={{ marginTop: 4, marginBottom: 0 }}>
-                      {benchmarkError}
+                  {benchmarkError?.tier === 'high-accuracy' && (
+                    <p
+                      className="sp-conflict"
+                      style={{
+                        marginTop: 4,
+                        marginBottom: 0,
+                        textAlign: 'left',
+                        overflowWrap: 'anywhere',
+                        wordBreak: 'break-all'
+                      }}
+                    >
+                      {benchmarkError.message}
                     </p>
                   )}
                   {benchmark && benchmark.passed && (
@@ -1907,6 +2018,113 @@ export default function SettingsPanel({
                       >
                         Switch to Standard
                       </button>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {info.tier === 'studio' && isInstalled && !isTierDownloading && (
+                <div style={{ marginTop: 8 }}>
+                  <p className="sp-hint" style={{ marginBottom: 4 }}>
+                    Tip: Run while on a live video call for the most realistic check.
+                  </p>
+                  <button
+                    type="button"
+                    className="sp-btn"
+                    style={{ width: '100%' }}
+                    disabled={runningBenchmarkTier !== null || settings.voiceSyncEnabled}
+                    onClick={() => void runHardwareBenchmark('studio', false)}
+                  >
+                    {runningBenchmarkTier === 'studio'
+                      ? 'Running Call-Load check…'
+                      : 'Run Call-Load Capability Check'}
+                  </button>
+                  {settings.voiceSyncEnabled && (
+                    <p className="sp-hint" style={{ marginTop: 4, marginBottom: 0 }}>
+                      Pause Voice-Sync to run capability check
+                    </p>
+                  )}
+                  {benchmarkError?.tier === 'studio' && (
+                    <p
+                      className="sp-conflict"
+                      style={{
+                        marginTop: 4,
+                        marginBottom: 0,
+                        textAlign: 'left',
+                        overflowWrap: 'anywhere',
+                        wordBreak: 'break-all'
+                      }}
+                    >
+                      {benchmarkError.message}
+                    </p>
+                  )}
+                  {studioBenchmark && studioBenchmark.passed && (
+                    <p
+                      className="sp-hint"
+                      style={{ marginTop: 4, marginBottom: 0, color: 'var(--ui-ok, #22c55e)' }}
+                    >
+                      Call-Load check passed · RTF {studioBenchmark.rtf.toFixed(2)} · P95{' '}
+                      {studioBenchmark.p95ChunkMs.toFixed(0)} ms
+                      {studioBenchmark.freeMemMb !== undefined
+                        ? ` · ${(studioBenchmark.freeMemMb / 1024).toFixed(1)} GB free`
+                        : ''}
+                    </p>
+                  )}
+                  {studioBenchmark && !studioBenchmark.passed && (
+                    <div
+                      style={{
+                        marginTop: 6,
+                        padding: '6px 8px',
+                        borderRadius: 6,
+                        border: '1px solid #f59e0b',
+                        background: 'rgba(245, 158, 11, 0.12)'
+                      }}
+                    >
+                      <p className="sp-hint" style={{ margin: '0 0 6px 0', color: '#fbbf24' }}>
+                        Studio exceeded safe call-load limits (RTF {studioBenchmark.rtf.toFixed(2)}{' '}
+                        ≤ 0.65, P95 {studioBenchmark.p95ChunkMs.toFixed(0)} ms ≤ 420 ms
+                        {studioBenchmark.freeMemMb !== undefined
+                          ? `, free ${(studioBenchmark.freeMemMb / 1024).toFixed(1)} GB ≥ 1.8 GB`
+                          : ''}
+                        ). Use High-Accuracy or Standard for smooth tracking.
+                      </p>
+                      <div style={{ display: 'flex', gap: 6 }}>
+                        <button
+                          type="button"
+                          className="sp-btn"
+                          style={{ flex: 1 }}
+                          onClick={() => {
+                            const hasHigh = Boolean(asrStatus?.tiers?.['high-accuracy']?.installed)
+                            const nextTier: VoiceModelTier = hasHigh ? 'high-accuracy' : 'standard'
+                            onChange({ voiceModelTier: nextTier })
+                            showToast(`Switched to ${hasHigh ? 'High-Accuracy' : 'Standard (Beta)'}`)
+                          }}
+                        >
+                          Switch Tier
+                        </button>
+                        <button
+                          type="button"
+                          className="sp-btn danger"
+                          style={{ flex: 1 }}
+                          onClick={async () => {
+                            if (settings.voiceModelTier === 'studio') {
+                              const hasHigh = Boolean(asrStatus?.tiers?.['high-accuracy']?.installed)
+                              onChange({
+                                voiceModelTier: hasHigh ? 'high-accuracy' : 'standard',
+                                voiceStudioBenchmark: null
+                              })
+                            } else {
+                              onChange({ voiceStudioBenchmark: null })
+                            }
+                            const st = await window.api.asrDeleteCache('studio')
+                            setAsrStatus(st)
+                            setAsrProgress(null)
+                            showToast('Studio cache removed.')
+                          }}
+                        >
+                          Remove Studio Cache
+                        </button>
+                      </div>
                     </div>
                   )}
                 </div>
