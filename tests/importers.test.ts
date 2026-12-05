@@ -1,4 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
+import { promises as fs } from 'fs'
+import { tmpdir } from 'os'
 import { join } from 'path'
 
 vi.mock('../src/main/window', () => ({
@@ -109,9 +111,13 @@ describe('File Importers Parsing', () => {
       }
     } as any
 
-    await expect(importFile(join(fixturesDir, 'sample-oversized.txt'), mockWin)).rejects.toThrow(
-      'File is over 10 MB.'
-    )
-    expect(mockWin.webContents.send).toHaveBeenCalledWith('toast', 'File is over 10 MB.')
+    const tmpOversized = join(tmpdir(), `onair-oversized-${Date.now()}.txt`)
+    await fs.writeFile(tmpOversized, Buffer.alloc(10 * 1024 * 1024 + 1024, 'a'))
+    try {
+      await expect(importFile(tmpOversized, mockWin)).rejects.toThrow('File is over 10 MB.')
+      expect(mockWin.webContents.send).toHaveBeenCalledWith('toast', 'File is over 10 MB.')
+    } finally {
+      await fs.unlink(tmpOversized).catch(() => {})
+    }
   })
 })
